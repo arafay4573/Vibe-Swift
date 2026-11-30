@@ -14,6 +14,7 @@ export * from './rea/samples.js';
 export * from './utils/logger.js';
 export * from './utils/dom-scanner.js';
 export * from './utils/html-decoder.js';
+export * from './utils/html-extractor.js';
 
 // Types
 export * from './types/index.js';

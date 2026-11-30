@@ -479,34 +479,39 @@ ${body}
       case 'feature': {
         const rawHeading = snippet.heading || `What ${brand} Does`;
         const rawBody = snippet.body || '';
-        // Build feature items from blueprint components (excluding nav/hero/footer)
-        const featureItems = blueprint?.components
-          ?.filter(c => !['navigation', 'hero', 'footer', 'metric'].includes(c.category))
-          ?.slice(0, 3)
-          ?.map(c => ({ title: c.name.replace(/([A-Z])/g, ' $1').trim(), description: c.description.slice(0, 100) }))
+        const extractedItems = Array.isArray(snippet.items) && snippet.items.length > 0
+          ? snippet.items.slice(0, 6).map((it: any) => ({
+              title: String(it.title || 'Module').slice(0, 80),
+              description: String(it.description || '').slice(0, 160),
+            }))
+          : blueprint?.components
+              ?.filter(c => !['navigation', 'hero', 'footer', 'metric'].includes(c.category))
+              ?.slice(0, 3)
+              ?.map(c => ({ title: c.name.replace(/([A-Z])/g, ' $1').trim(), description: c.description.slice(0, 100) }))
           || [
             { title: 'Core Feature', description: 'Primary capability synthesized from target architecture.' },
             { title: 'Integration Layer', description: 'Seamless connectivity across your existing stack.' },
             { title: 'Automation Pipeline', description: 'End-to-end workflow automation with zero config.' },
           ];
 
-        return `  const features = ${JSON.stringify(featureItems)};
+        return `  const features = ${JSON.stringify(extractedItems)};
 
   return (
     <section id="features" className="py-20 border-b border-border container mx-auto px-6">
       <div className="max-w-2xl mb-12">
+        <div className="text-[10px] font-mono uppercase tracking-widest text-primary mb-2">${String(snippet.eyebrow || 'CAPABILITIES')}</div>
         <h2 className="text-2xl font-semibold text-foreground tracking-tight mb-2">
           ${rawHeading.replace(/`/g, '\\`').slice(0, 80)}
         </h2>
         <p className="text-xs text-muted-foreground">
-          ${(rawBody || 'Synthesized architecture modules extracted from the target website.').replace(/`/g, '\\`').slice(0, 160)}
+          ${(rawBody || 'Synthesized architecture modules extracted from the target website.').replace(/`/g, '\\`').slice(0, 200)}
         </p>
       </div>
 
       <div className="grid md:grid-cols-3 gap-6">
         {features.map((f, i) => (
           <div key={i} className="rounded border border-border bg-card p-6 flex flex-col">
-            <div className="text-xs font-mono text-primary mb-3">MODULE // 0{i + 1}</div>
+            <div className="text-xs font-mono text-primary mb-3">0{i + 1}</div>
             <h3 className="text-sm font-semibold text-foreground mb-2">{f.title}</h3>
             <p className="text-xs text-muted-foreground leading-relaxed">{f.description}</p>
           </div>
@@ -583,22 +588,29 @@ ${body}
   );`;
       }
 
-      case 'footer':
-        return `  return (
+      case 'footer': {
+        const fLinks = Array.isArray(snippet.footerLinks) && snippet.footerLinks.length > 0
+          ? snippet.footerLinks.slice(0, 6)
+          : [{ text: 'Home', href: '/' }, { text: 'Contact', href: '/contact' }];
+        return `  const footerLinks = ${JSON.stringify(fLinks)};
+  return (
     <footer className="border-t border-border bg-background py-10 text-xs text-muted-foreground">
       <div className="container mx-auto px-6 flex flex-col sm:flex-row items-center justify-between gap-4 font-mono">
         <div className="flex items-center gap-2 text-foreground">
           <span className="font-semibold">${brand}</span>
         </div>
         <p className="text-muted-foreground">${footerText ? footerText.slice(0, 80).replace(/`/g, '\\`') : `${brand} — Powered by Vibe Swift • morluto/rea`}</p>
-        <div className="flex items-center gap-4 text-muted-foreground">
-          <a href="https://github.com" target="_blank" rel="noreferrer" className="hover:text-primary transition-colors flex items-center gap-1">
-            <Github className="h-3.5 w-3.5" /> GitHub
-          </a>
+        <div className="flex flex-wrap items-center gap-4 text-muted-foreground">
+          {footerLinks.map((l: { text: string; href: string }, idx: number) => (
+            <a key={idx} href={l.href} className="hover:text-primary transition-colors">
+              {l.text}
+            </a>
+          ))}
         </div>
       </div>
     </footer>
   );`;
+      }
 
       case 'form': // Contact section
         return `  const [submitted, setSubmitted] = useState(false);

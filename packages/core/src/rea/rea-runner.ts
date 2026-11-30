@@ -9,22 +9,11 @@ import {
 } from '../types/rea.js';
 import { parseHTMLToSnapshot } from '../utils/dom-scanner.js';
 import { decodeHtmlEntities } from '../utils/html-decoder.js';
+import { extractRichPageContent, type PageContent } from '../utils/html-extractor.js';
 import { SAMPLE_SAAS_EVIDENCE } from './samples.js';
 import { defaultLogger, Logger } from '../utils/logger.js';
 
-/** Extracted page content from live HTML scrape */
-export interface PageContent {
-  title: string;
-  description: string;
-  brand: string;
-  headings: string[];
-  navLinks: Array<{ text: string; href: string }>;
-  sections: Array<{ heading: string; body: string; type: string }>;
-  images: Array<{ url: string; alt: string }>;
-  detectedFrameworks: string[];
-  ctaText: string;
-  footerText: string;
-}
+export type { PageContent };
 
 export class REARunner {
   private logger: Logger;
@@ -122,135 +111,6 @@ export class REARunner {
     }
   }
 
-  /**
-   * Extract rich page content from live HTML for faithful blueprint reconstruction.
-   */
-  private extractPageContent(html: string, normalizedTarget: string): PageContent {
-    const decode = (s: string) => decodeHtmlEntities(s.trim());
-
-    // Title
-    const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-    const ogTitleMatch = html.match(/<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']*)["']/i)
-      ?? html.match(/<meta[^>]*content=["']([^"']*)["'][^>]*property=["']og:title["']/i);
-    const title = titleMatch ? decode(titleMatch[1]) : (ogTitleMatch ? decode(ogTitleMatch[1]) : new URL(normalizedTarget).hostname);
-
-    // Description
-    const metaDescMatch = html.match(/<meta[^>]*name=["']description["'][^>]*content=["']([^"']*)["']/i)
-      ?? html.match(/<meta[^>]*content=["']([^"']*)["'][^>]*name=["']description["']/i)
-      ?? html.match(/<meta[^>]*property=["']og:description["'][^>]*content=["']([^"']*)["']/i);
-    const description = metaDescMatch ? decode(metaDescMatch[1]) : `Reverse-engineered architecture from ${normalizedTarget}.`;
-
-    // Brand name: first part of title or hostname
-    const rawBrand = title.split(/[|–—\-,]/)[0].trim() || new URL(normalizedTarget).hostname.replace('www.', '').split('.')[0];
-    const brand = rawBrand;
-
-    // Headings h1–h3
-    const headings: string[] = [];
-    const hRegex = /<h[1-3][^>]*>([^<]+(?:<(?!\/h[1-3])[^<]*>)*[^<]*)<\/h[1-3]>/gi;
-    let hMatch;
-    while ((hMatch = hRegex.exec(html)) !== null && headings.length < 12) {
-      const text = decode(hMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
-      if (text && text.length > 2 && text.length < 150 && !headings.includes(text)) {
-        headings.push(text);
-      }
-    }
-
-    // Nav links from <nav> or <header>
-    const navLinks: Array<{ text: string; href: string }> = [];
-    const navBlockMatch = html.match(/<(?:nav|header)[^>]*>([\s\S]*?)<\/(?:nav|header)>/i);
-    if (navBlockMatch) {
-      const navHtml = navBlockMatch[1];
-      const aRegex = /<a[^>]*href=["']([^"'#][^"']*)["'][^>]*>([^<]+)<\/a>/gi;
-      let aMatch;
-      while ((aMatch = aRegex.exec(navHtml)) !== null && navLinks.length < 8) {
-        const href = aMatch[1].trim();
-        const text = decode(aMatch[2].replace(/<[^>]+>/g, '').trim());
-        if (text && text.length < 40 && !text.match(/^\s*$/)) {
-          navLinks.push({ text, href });
-        }
-      }
-    }
-
-    // Sections: extract <section>, <article>, main structural blocks
-    const sections: Array<{ heading: string; body: string; type: string }> = [];
-    const sectionRegex = /<(?:section|article|div)[^>]*(?:class|id)=["'][^"']*(?:hero|feature|service|about|work|case|testimonial|contact|cta|pricing|benefit|solution|why|how|team|partner|trust|value|capability)[^"']*["'][^>]*>([\s\S]*?)<\/(?:section|article|div)>/gi;
-    let secMatch;
-    while ((secMatch = sectionRegex.exec(html)) !== null && sections.length < 8) {
-      const inner = secMatch[1];
-      // Find first heading in this section
-      const secHeadMatch = inner.match(/<h[1-4][^>]*>([^<]+(?:<(?!\/h[1-4])[^>]*>)*[^<]*)<\/h[1-4]>/i);
-      const secHeading = secHeadMatch ? decode(secHeadMatch[1].replace(/<[^>]+>/g, ' ').trim()) : '';
-      // Extract body text (first 240 chars)
-      const rawBody = inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
-      const body = decode(rawBody);
-      // Classify type
-      const cls = (secMatch[0].match(/class=["']([^"']+)["']/i)?.[1] || '') + ' ' + (secMatch[0].match(/id=["']([^"']+)["']/i)?.[1] || '');
-      const lowerCls = cls.toLowerCase();
-      let type = 'feature';
-      if (lowerCls.match(/hero|banner|jumbotron/)) type = 'hero';
-      else if (lowerCls.match(/service|work|solution|capability/)) type = 'services';
-      else if (lowerCls.match(/testimonial|trust|review|partner|client/)) type = 'social-proof';
-      else if (lowerCls.match(/contact|inquiry|reach/)) type = 'contact';
-      else if (lowerCls.match(/cta|action|start|begin/)) type = 'cta';
-      else if (lowerCls.match(/pricing|plan|tier/)) type = 'pricing';
-      else if (lowerCls.match(/about|team|story/)) type = 'about';
-
-      if (secHeading || body.length > 20) {
-        sections.push({ heading: secHeading || body.slice(0, 60), body, type });
-      }
-    }
-
-    // Images — real external/absolute image srcs, decode entities in URLs
-    const images: Array<{ url: string; alt: string }> = [];
-    const imgRegex = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi;
-    let imgMatch;
-    while ((imgMatch = imgRegex.exec(html)) !== null && images.length < 8) {
-      const src = decode(imgMatch[1]);
-      const altMatch = imgMatch[0].match(/alt=["']([^"']*)["']/i);
-      const alt = altMatch ? decode(altMatch[1]) : '';
-      if (src && !src.startsWith('data:') && src.length < 300) {
-        images.push({ url: src, alt });
-      }
-    }
-
-    // CTA text: first significant button/anchor with action words
-    let ctaText = 'Get Started';
-    const ctaRegex = /<(?:button|a)[^>]*(?:class|id)=["'][^"']*(?:cta|btn|button|action|start|contact|book|hire|try|get|request)[^"']*["'][^>]*>([^<]{3,40})<\/(?:button|a)>/i;
-    const ctaMatch = ctaRegex.exec(html);
-    if (ctaMatch) ctaText = decode(ctaMatch[1]);
-
-    // Footer text
-    let footerText = `${brand} — All rights reserved`;
-    const footerMatch = html.match(/<footer[^>]*>([\s\S]*?)<\/footer>/i);
-    if (footerMatch) {
-      const rawFooter = footerMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
-      footerText = decode(rawFooter) || footerText;
-    }
-
-    // Frameworks detection
-    const detectedFrameworks: string[] = [];
-    if (html.includes('__next') || html.includes('_next/static')) detectedFrameworks.push('Next.js');
-    if (html.includes('nuxt') || html.includes('__nuxt')) detectedFrameworks.push('Nuxt');
-    if (html.includes('react') || html.includes('data-reactroot')) detectedFrameworks.push('React');
-    if (html.includes('tailwindcss') || html.includes('tailwind')) detectedFrameworks.push('Tailwind CSS');
-    if (html.includes('vue') || html.includes('data-v-')) detectedFrameworks.push('Vue');
-    if (html.includes('gatsby')) detectedFrameworks.push('Gatsby');
-    if (html.includes('angular') || html.includes('ng-version')) detectedFrameworks.push('Angular');
-
-    return {
-      title,
-      description,
-      brand,
-      headings,
-      navLinks,
-      sections,
-      images,
-      detectedFrameworks: detectedFrameworks.length > 0 ? detectedFrameworks : ['Modern Web'],
-      ctaText,
-      footerText,
-    };
-  }
-
   private async runNativeFallback(target: string, mode: REAAnalysisMode): Promise<REAEvidence> {
     const timestamp = new Date().toISOString();
     let normalizedTarget = target.trim();
@@ -286,14 +146,14 @@ export class REARunner {
         const { root, assets } = parseHTMLToSnapshot(html);
 
         // Extract rich page content
-        const pageContent = this.extractPageContent(html, normalizedTarget);
+        const pageContent = extractRichPageContent(html, normalizedTarget);
 
         this.logger.info(`REA analysis completed in ${Date.now() - new Date(timestamp).getTime()}ms`);
 
         // Build enriched DOM tree children from sections
-        const enrichedChildren: REASnapshotNode[] = pageContent.sections.slice(0, 6).map((sec, i) => ({
+        const enrichedChildren: REASnapshotNode[] = pageContent.sections.slice(0, 10).map((sec, i) => ({
           tag: 'section',
-          id: `section-${i}`,
+          id: sec.id || `section-${i}`,
           classes: ['py-16', 'container', 'mx-auto', 'px-6'],
           attributes: { 'data-type': sec.type },
           text: sec.body.slice(0, 160),
@@ -389,15 +249,41 @@ export class REARunner {
                 title: `${brandName} — Web Application`,
                 description: `Synthesized architecture for ${normalizedTarget}.`,
                 brand: brandName,
-                headings: [`${brandName} — Powerful Solutions`, 'What We Do', 'Why Choose Us'],
-                navLinks: [{ text: 'Home', href: '/' }, { text: 'Services', href: '/services' }, { text: 'Contact', href: '/contact' }],
+                headings: [`${brandName} — Digital Solutions`, 'Core Services', 'Why Choose Us'],
+                navLinks: [{ text: 'Home', href: '/' }, { text: 'Services', href: '#services' }, { text: 'About', href: '#about' }, { text: 'Contact', href: '/contact' }],
+                hero: {
+                  heading: `${brandName} — Digital Solutions`,
+                  subheading: `Synthesized architecture for ${normalizedTarget}.`,
+                  primaryCta: 'Get Started',
+                },
                 sections: [
-                  { heading: `Welcome to ${brandName}`, body: `Leading solutions provider`, type: 'hero' },
-                  { heading: 'Our Services', body: 'Comprehensive services tailored to your needs', type: 'services' },
+                  {
+                    id: 'sec-1',
+                    heading: 'Our Services',
+                    eyebrow: 'SERVICES',
+                    body: `Comprehensive engineering and digital capabilities for ${brandName}.`,
+                    type: 'services',
+                    items: [
+                      { title: 'Architecture & Strategy', description: 'End-to-end technical architecture and scalable product design.' },
+                      { title: 'Platform Engineering', description: 'Production-grade web and cloud systems built for reliability.' },
+                      { title: 'AI & Automation', description: 'Intelligent workflows tailored to business operations.' },
+                    ],
+                    images: [],
+                  },
+                  {
+                    id: 'sec-2',
+                    heading: `About ${brandName}`,
+                    eyebrow: 'ABOUT',
+                    body: `Built to deliver measurable impact with modern software craftsmanship.`,
+                    type: 'about',
+                    items: [],
+                    images: [],
+                  },
                 ],
                 images: [],
                 detectedFrameworks: ['Next.js', 'React', 'Tailwind CSS'],
                 ctaText: 'Get Started',
+                footerLinks: [{ text: 'Home', href: '/' }, { text: 'Services', href: '#services' }, { text: 'Contact', href: '/contact' }],
                 footerText: `${brandName} — All rights reserved`,
               } as PageContent,
             },
