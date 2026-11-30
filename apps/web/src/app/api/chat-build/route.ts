@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { defaultEngine, VibeBlueprint } from '@vibe-swift/core';
+import { applyPromptMutations } from '@/lib/prompt-mutator';
+import { THEME_PALETTES, ThemePresetKey } from '@/lib/theme-palettes';
 
 export const runtime = 'nodejs';
 
@@ -24,10 +26,16 @@ interface ChatBuildRequest {
   };
 }
 
+function isValidGoogleApiKey(key?: string): boolean {
+  if (!key) return false;
+  // Google Gemini API keys start with "AIzaSy" and are at least 30 characters
+  return key.startsWith('AIza') && key.length >= 30;
+}
+
 function buildSystemPrompt(blueprint: VibeBlueprint, currentFiles: Record<string, string>): string {
   const filesSummary = Object.entries(currentFiles)
-    .slice(0, 10)
-    .map(([path, content]) => `### ${path}\n\`\`\`tsx\n${content.slice(0, 800)}\n\`\`\``)
+    .slice(0, 8)
+    .map(([path, content]) => `### ${path}\n\`\`\`tsx\n${content.slice(0, 600)}\n\`\`\``)
     .join('\n\n');
 
   return `You are Vibe Swift, an AI-powered website reverse-engineering and cloning studio engine built by The Swifters. You help users iteratively refine and customize a synthesized Next.js + Tailwind CSS clone of a target website.
@@ -45,30 +53,22 @@ ${filesSummary}
 
 ## Your Role
 - Understand the user's natural language instruction about how to modify the cloned website.
+- If the user asks for color/theme changes (e.g. "blue themed", "emerald", "dark"), update theme colors, primary accents, buttons, and badges.
 - Return a JSON response with:
   1. \`assistantMessage\` - a brief, clear summary (1-3 sentences) of what changes you made and why
-  2. \`updatedFiles\` - an object where keys are file paths (e.g. "src/app/page.tsx", "components/hero.tsx") and values are the full updated file content as strings
-  3. \`blueprintPatches\` - optional partial object to merge into the blueprint (e.g. { "metadata": { "title": "New Title" } })
-
-## Style Rules (The Swifters Studio Aesthetic)
-- Backgrounds: #09090b (obsidian), panels: #111113, borders: #27272a
-- Typography: crisp off-white/silver primary, muted zinc secondary, font-mono for labels/code
-- NO neon gradients, NO glassmorphism, NO bubbly rounded cards
-- Utilitarian engineering workstation aesthetic
+  2. \`updatedFiles\` - an object where keys are file paths (e.g. "app/page.tsx", "app/globals.css", "tailwind.config.ts") and values are the updated file content
+  3. \`blueprintPatches\` - partial object to merge into the blueprint (e.g. { "metadata": { "title": "New Title" }, "theme": { "colors": { ... } }, "themePreset": "blue" })
 
 ## Output Format
 Respond ONLY with valid JSON in this exact format:
 {
   "assistantMessage": "...",
-  "updatedFiles": { "app/page.tsx": "...", ... },
+  "updatedFiles": { "app/page.tsx": "...", "app/globals.css": "..." },
   "blueprintPatches": { ... }
 }`;
 }
 
-async function callGemini(systemPrompt: string, history: ChatMessage[], userPrompt: string): Promise<string> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY not configured');
-
+async function callGemini(systemPrompt: string, history: ChatMessage[], userPrompt: string, apiKey: string): Promise<string> {
   const contents = [
     ...history.map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
@@ -77,7 +77,6 @@ async function callGemini(systemPrompt: string, history: ChatMessage[], userProm
     { role: 'user', parts: [{ text: userPrompt }] },
   ];
 
-  // Try gemini-2.5-flash first as requested, falling back to 2.0-flash / 1.5-flash if unavailable
   const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
   let lastError: Error | null = null;
 
@@ -92,7 +91,7 @@ async function callGemini(systemPrompt: string, history: ChatMessage[], userProm
             system_instruction: { parts: [{ text: systemPrompt }] },
             contents,
             generationConfig: {
-              temperature: 0.4,
+              temperature: 0.3,
               maxOutputTokens: 8192,
               responseMimeType: 'application/json',
             },
@@ -129,67 +128,143 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Blueprint is required' }, { status: 400 });
     }
 
-    // Build user prompt with brand context
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    const openaiKey = process.env.OPENAI_API_KEY?.trim();
+    const anthropicKey = process.env.ANTHROPIC_API_KEY?.trim();
+    const geminiValidFormat = isValidGoogleApiKey(geminiKey);
+    const openaiValidFormat = Boolean(openaiKey && openaiKey.startsWith('sk-') && openaiKey.length > 20);
+    const anthropicValidFormat = Boolean(anthropicKey && anthropicKey.startsWith('sk-ant-') && anthropicKey.length > 20);
+
     const enrichedPrompt = brandParams
       ? `Brand Context: Name="${brandParams.brandName}", Headline="${brandParams.headline}", CTA="${brandParams.ctaText}", Theme="${brandParams.themePreset}"\n\nUser Instruction: ${prompt}`
       : prompt;
-
     const systemPrompt = buildSystemPrompt(blueprint, currentFiles);
 
-    let llmResponseText: string;
-    try {
-      llmResponseText = await callGemini(systemPrompt, conversationHistory, enrichedPrompt);
-    } catch (llmError) {
-      console.warn('[chat-build] LLM call failed, using graceful blueprint fallback:', llmError);
-      // Graceful fallback: re-generate from blueprint deterministically so the studio never crashes
-      const updatedBlueprint: VibeBlueprint = {
-        ...blueprint,
-        metadata: {
-          ...blueprint.metadata,
-          description: `${blueprint.metadata.description} [Refined: ${prompt.slice(0, 50)}]`,
-        },
-      };
-      const fallbackProject = defaultEngine.generateProject(updatedBlueprint, {});
-      const fallbackFiles: Record<string, string> = {};
-      for (const file of fallbackProject.files) {
-        fallbackFiles[file.path] = file.content;
+    let llmResponseText: string | null = null;
+    let llmErrorNote = '';
+
+    // 1. Try Gemini if configured with standard AIza... key
+    if (geminiKey && geminiValidFormat) {
+      try {
+        llmResponseText = await callGemini(systemPrompt, conversationHistory, enrichedPrompt, geminiKey);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[chat-build] Gemini API call failed:', msg);
+        llmErrorNote = `Gemini API error (${msg.slice(0, 80)})`;
       }
-      return NextResponse.json({
-        success: true,
-        assistantMessage: `Refinement synthesized from instruction: "${prompt}". Generated codebase and blueprint updated.`,
-        updatedFiles: fallbackFiles,
-        blueprintPatches: {
-          metadata: {
-            description: updatedBlueprint.metadata.description,
+    } else if (openaiValidFormat && openaiKey) {
+      // 2. Try OpenAI if configured
+      try {
+        const res = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${openaiKey}`,
           },
-        },
-        fallback: true,
-      });
+          body: JSON.stringify({
+            model: 'gpt-4o-mini',
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: systemPrompt },
+              ...conversationHistory.map((m) => ({ role: m.role, content: m.content })),
+              { role: 'user', content: enrichedPrompt },
+            ],
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          llmResponseText = data?.choices?.[0]?.message?.content || null;
+        } else {
+          llmErrorNote = `OpenAI API returned ${res.status}`;
+        }
+      } catch (err: unknown) {
+        llmErrorNote = `OpenAI API error: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    } else if (anthropicValidFormat && anthropicKey) {
+      // 3. Try Anthropic if configured
+      try {
+        const res = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': anthropicKey,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model: 'claude-3-5-sonnet-latest',
+            max_tokens: 4096,
+            system: systemPrompt,
+            messages: [
+              ...conversationHistory.map((m) => ({ role: m.role, content: m.content })),
+              { role: 'user', content: enrichedPrompt },
+            ],
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          llmResponseText = data?.content?.[0]?.text || null;
+        } else {
+          llmErrorNote = `Anthropic API returned ${res.status}`;
+        }
+      } catch (err: unknown) {
+        llmErrorNote = `Anthropic API error: ${err instanceof Error ? err.message : String(err)}`;
+      }
     }
 
-    // Parse JSON response from Gemini
-    let parsed: {
-      assistantMessage: string;
-      updatedFiles: Record<string, string>;
-      blueprintPatches?: Record<string, unknown>;
-    };
-    try {
-      parsed = JSON.parse(llmResponseText);
-    } catch {
-      // If Gemini returned non-JSON, extract what we can
-      return NextResponse.json({
-        success: true,
-        assistantMessage: llmResponseText.slice(0, 500),
-        updatedFiles: {},
-        blueprintPatches: {},
-      });
+    if (llmResponseText) {
+      try {
+        const parsed = JSON.parse(llmResponseText);
+        const mutation = applyPromptMutations(
+          prompt,
+          {
+            ...blueprint,
+            ...(parsed.blueprintPatches || {}),
+          },
+          brandParams
+        );
+
+        return NextResponse.json({
+          success: true,
+          assistantMessage: parsed.assistantMessage || mutation.summaryMessage,
+          updatedFiles: {
+            ...mutation.updatedFiles,
+            ...(parsed.updatedFiles || {}),
+          },
+          blueprintPatches: {
+            ...mutation.patches,
+            ...(parsed.blueprintPatches || {}),
+            themePreset: mutation.themePreset || parsed.blueprintPatches?.themePreset,
+          },
+          themePreset: mutation.themePreset,
+          fallback: false,
+        });
+      } catch (parseErr) {
+        console.warn('[chat-build] Failed to parse LLM JSON output, using deterministic mutation engine.');
+        llmErrorNote = 'LLM response was not valid JSON';
+      }
     }
+
+    // Built-in Deterministic Studio Mutation Engine
+    const mutation = applyPromptMutations(prompt, blueprint, brandParams);
+
+    const tokenDiagnostic = llmErrorNote
+      ? ` (${llmErrorNote}; applied via Studio Deterministic Engine)`
+      : !geminiKey && !openaiKey && !anthropicKey
+      ? ' (No LLM API key configured; applied via Studio Deterministic Engine)'
+      : geminiKey && !geminiValidFormat
+      ? ' (Configured GEMINI_API_KEY uses non-AIza token format; applied via Studio Deterministic Engine)'
+      : ' (Applied via Studio Deterministic Engine)';
 
     return NextResponse.json({
       success: true,
-      assistantMessage: parsed.assistantMessage || 'Refinement successfully applied to generated codebase.',
-      updatedFiles: parsed.updatedFiles || {},
-      blueprintPatches: parsed.blueprintPatches || {},
+      assistantMessage: `${mutation.summaryMessage}${tokenDiagnostic}`,
+      updatedFiles: mutation.updatedFiles,
+      blueprintPatches: {
+        ...mutation.patches,
+        themePreset: mutation.themePreset,
+      },
+      themePreset: mutation.themePreset,
+      fallback: true,
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Chat build failed';

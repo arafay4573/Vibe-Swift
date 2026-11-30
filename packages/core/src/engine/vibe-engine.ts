@@ -78,7 +78,17 @@ export class VibeEngine {
    * 2. Synthesize Blueprint
    * 3. Generate Next.js & Tailwind Code
    */
-  async clone(target: string, options: CloneOptions & REAExecutionOptions = { target }): Promise<FullCloneResult> {
+  async clone(
+    targetInput: string | (CloneOptions & REAExecutionOptions),
+    optionsInput: CloneOptions & REAExecutionOptions = {} as any
+  ): Promise<FullCloneResult> {
+    const target = typeof targetInput === 'string' ? targetInput : (targetInput.target || '');
+    const merged = typeof targetInput === 'object' ? { ...targetInput, ...optionsInput } : { ...optionsInput };
+    const options: CloneOptions & REAExecutionOptions = {
+      ...merged,
+      target: merged.target || target,
+    };
+
     const startTime = Date.now();
     this.logger.info(`=== Starting Vibe Swift Full Reverse-Engineering for: ${target} ===`);
 

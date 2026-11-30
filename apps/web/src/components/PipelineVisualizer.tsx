@@ -40,11 +40,18 @@ export function PipelineVisualizer({ currentStep, durationMs }: PipelineVisualiz
           <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             Pipeline Protocol
           </span>
-          {currentStep !== 'idle' && currentStep !== 'completed' && (
-            <span className="inline-flex items-center gap-1.5 text-[10px] text-zinc-300">
-              <Loader2 className="h-3 w-3 animate-spin text-zinc-400" />
-              <span>executing</span>
+          {currentStep === 'completed' ? (
+            <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 font-semibold font-mono">
+              <Check className="h-3 w-3" />
+              <span>COMPLETED</span>
             </span>
+          ) : currentStep !== 'idle' ? (
+            <span className="inline-flex items-center gap-1.5 text-[10px] text-zinc-300 font-mono">
+              <Loader2 className="h-3 w-3 animate-spin text-zinc-400" />
+              <span>EXECUTING</span>
+            </span>
+          ) : (
+            <span className="text-[10px] text-zinc-500 font-mono">READY</span>
           )}
         </div>
         {durationMs !== undefined && durationMs > 0 && (

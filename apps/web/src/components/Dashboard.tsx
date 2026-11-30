@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import type { FullCloneResult, VibeBlueprint } from '@vibe-swift/core';
 import { decodeHtmlEntities } from '@/lib/utils';
+import { resolveThemeStyles, THEME_PALETTES, ThemePresetKey } from '@/lib/theme-palettes';
 import { PipelineVisualizer, PipelineStep } from '@/components/PipelineVisualizer';
 import { BlueprintExplorer } from '@/components/BlueprintExplorer';
 import { LiveReconstructedPreview } from '@/components/LiveReconstructedPreview';
@@ -37,7 +38,7 @@ interface BrandCustomization {
   headline: string;
   description: string;
   ctaText: string;
-  themePreset: 'obsidian' | 'graphite' | 'titanium' | 'zinc';
+  themePreset: ThemePresetKey | string;
 }
 
 export function Dashboard({ initialData }: DashboardProps) {
@@ -66,7 +67,7 @@ export function Dashboard({ initialData }: DashboardProps) {
   const [appliedNotification, setAppliedNotification] = useState(false);
 
   const [brandParams, setBrandParams] = useState<BrandCustomization>({
-    brandName: decodeHtmlEntities(initialData.blueprint.name.split('—')[0].trim() || 'VIBE SWIFT'),
+    brandName: decodeHtmlEntities(initialData.blueprint.name.split(/[—–|-]/)[0].trim() || 'VIBE SWIFT'),
     headline: decodeHtmlEntities(initialData.blueprint.metadata.title || 'Deconstruct web architectures.'),
     description: decodeHtmlEntities(initialData.blueprint.metadata.description || 'Reverse-engineered with Vibe Swift and morluto/rea.'),
     ctaText: 'Initialize Workspace',
@@ -74,20 +75,32 @@ export function Dashboard({ initialData }: DashboardProps) {
   });
 
   const handleStartCloning = async (overrideTarget?: string) => {
-    const targetToUse = overrideTarget || targetUrl.trim();
+    let targetToUse = (overrideTarget || targetUrl).trim();
     if (!targetToUse) return;
+
+    if (
+      !targetToUse.startsWith('http://') &&
+      !targetToUse.startsWith('https://') &&
+      !targetToUse.startsWith('sample:') &&
+      targetToUse.includes('.')
+    ) {
+      targetToUse = `https://${targetToUse}`;
+      setTargetUrl(targetToUse);
+    }
 
     setErrorMsg(null);
     setPipelineStep('ingestion');
 
     const startTime = Date.now();
+    const timers: NodeJS.Timeout[] = [];
+    timers.push(setTimeout(() => setPipelineStep('rea-analysis'), 300));
+    timers.push(setTimeout(() => setPipelineStep('evidence'), 650));
+    timers.push(setTimeout(() => setPipelineStep('blueprint'), 1000));
+    timers.push(setTimeout(() => setPipelineStep('code-gen'), 1350));
+
+    const clearTimers = () => timers.forEach(clearTimeout);
 
     try {
-      setTimeout(() => setPipelineStep('rea-analysis'), 200);
-      setTimeout(() => setPipelineStep('evidence'), 500);
-      setTimeout(() => setPipelineStep('blueprint'), 850);
-      setTimeout(() => setPipelineStep('code-gen'), 1150);
-
       const res = await fetch('/api/clone', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -105,20 +118,29 @@ export function Dashboard({ initialData }: DashboardProps) {
         throw new Error(json.error || 'Reverse-engineering pipeline execution failed');
       }
 
+      clearTimers();
       const totalTime = Date.now() - startTime;
       setDurationMs(totalTime);
       setPipelineStep('completed');
       setCloneResult(json.data);
 
-      // Keep user's custom brand parameters if already edited, otherwise update with extracted data
-      setBrandParams((prev) => ({
-        brandName: prev.brandName || decodeHtmlEntities(json.data.blueprint.name.split('—')[0].trim()),
-        headline: prev.headline || decodeHtmlEntities(json.data.blueprint.metadata.title),
-        description: prev.description || decodeHtmlEntities(json.data.blueprint.metadata.description),
-        ctaText: prev.ctaText || 'Initialize Workspace',
-        themePreset: prev.themePreset || 'obsidian',
-      }));
+      // ALWAYS update brand parameters to the freshly extracted target blueprint
+      const rawName = decodeHtmlEntities(json.data.blueprint.name || '');
+      const extractedBrand = rawName.split(/[—–|-]/)[0].trim() || 'VIBE SWIFT';
+      const extractedHeadline = decodeHtmlEntities(json.data.blueprint.metadata.title) || extractedBrand;
+      const extractedDescription =
+        decodeHtmlEntities(json.data.blueprint.metadata.description) ||
+        `High-fidelity reverse-engineered architecture and component system synthesized from ${targetToUse}.`;
+
+      setBrandParams({
+        brandName: extractedBrand,
+        headline: extractedHeadline,
+        description: extractedDescription,
+        ctaText: 'Explore System',
+        themePreset: 'obsidian',
+      });
     } catch (err: unknown) {
+      clearTimers();
       const msg = err instanceof Error ? err.message : String(err);
       setErrorMsg(msg);
       setPipelineStep('idle');
@@ -135,69 +157,8 @@ export function Dashboard({ initialData }: DashboardProps) {
     setIsApplying(true);
 
     try {
-      // Map theme preset colors
-      const themeColors = {
-        obsidian: {
-          primary: '#f4f4f5',
-          primaryForeground: '#09090b',
-          secondary: '#27272a',
-          secondaryForeground: '#f4f4f5',
-          background: '#09090b',
-          foreground: '#f4f4f5',
-          muted: '#18181b',
-          mutedForeground: '#71717a',
-          accent: '#27272a',
-          accentForeground: '#f4f4f5',
-          border: '#27272a',
-          card: '#111113',
-          cardForeground: '#f4f4f5',
-        },
-        graphite: {
-          primary: '#e4e4e7',
-          primaryForeground: '#121214',
-          secondary: '#2e2e33',
-          secondaryForeground: '#e4e4e7',
-          background: '#121214',
-          foreground: '#e4e4e7',
-          muted: '#202024',
-          mutedForeground: '#8e8e93',
-          accent: '#2e2e33',
-          accentForeground: '#e4e4e7',
-          border: '#2e2e33',
-          card: '#18181b',
-          cardForeground: '#e4e4e7',
-        },
-        titanium: {
-          primary: '#e2e8f0',
-          primaryForeground: '#0b0f19',
-          secondary: '#1f2937',
-          secondaryForeground: '#e2e8f0',
-          background: '#0b0f19',
-          foreground: '#e2e8f0',
-          muted: '#1e293b',
-          mutedForeground: '#94a3b8',
-          accent: '#1f2937',
-          accentForeground: '#e2e8f0',
-          border: '#1f2937',
-          card: '#111827',
-          cardForeground: '#e2e8f0',
-        },
-        zinc: {
-          primary: '#ffffff',
-          primaryForeground: '#18181b',
-          secondary: '#3f3f46',
-          secondaryForeground: '#ffffff',
-          background: '#18181b',
-          foreground: '#f4f4f5',
-          muted: '#27272a',
-          mutedForeground: '#a1a1aa',
-          accent: '#3f3f46',
-          accentForeground: '#ffffff',
-          border: '#3f3f46',
-          card: '#27272a',
-          cardForeground: '#ffffff',
-        },
-      }[brandParams.themePreset];
+      // Resolve theme colors dynamically using universal palette
+      const resolved = resolveThemeStyles(brandParams.themePreset);
 
       // 1. Construct updated blueprint with custom parameters applied
       const updatedBlueprint: VibeBlueprint = {
@@ -210,7 +171,7 @@ export function Dashboard({ initialData }: DashboardProps) {
         },
         theme: {
           ...cloneResult.blueprint.theme,
-          colors: themeColors,
+          colors: resolved.colors,
         },
       };
 
@@ -253,11 +214,14 @@ export function Dashboard({ initialData }: DashboardProps) {
 
   const handleResetToExtracted = () => {
     if (!cloneResult) return;
+    const rawName = decodeHtmlEntities(cloneResult.blueprint.name || '');
+    const cleanBrand = rawName.split(/[—–|-]/)[0].trim() || 'VIBE SWIFT';
+
     setBrandParams({
-      brandName: decodeHtmlEntities(cloneResult.blueprint.name.split('—')[0].trim()),
-      headline: decodeHtmlEntities(cloneResult.blueprint.metadata.title),
+      brandName: cleanBrand,
+      headline: decodeHtmlEntities(cloneResult.blueprint.metadata.title) || cleanBrand,
       description: decodeHtmlEntities(cloneResult.blueprint.metadata.description),
-      ctaText: 'Initialize Workspace',
+      ctaText: 'Explore System',
       themePreset: 'obsidian',
     });
   };
@@ -281,7 +245,7 @@ export function Dashboard({ initialData }: DashboardProps) {
   ) => {
     if (!cloneResult) return;
 
-    // Merge updated files into project file list
+    // 1. Merge updated files into project file list
     const fileMap = new Map<string, { path: string; content: string; type: any; description?: string }>();
     for (const f of cloneResult.project.files) {
       fileMap.set(f.path, f);
@@ -300,7 +264,7 @@ export function Dashboard({ initialData }: DashboardProps) {
     }
     const mergedFiles = Array.from(fileMap.values());
 
-    // Merge blueprint patches
+    // 2. Merge blueprint patches
     const newBlueprint: VibeBlueprint = {
       ...cloneResult.blueprint,
       ...blueprintPatches,
@@ -308,21 +272,34 @@ export function Dashboard({ initialData }: DashboardProps) {
         ...cloneResult.blueprint.metadata,
         ...((blueprintPatches.metadata as any) || {}),
       },
+      theme: {
+        ...cloneResult.blueprint.theme,
+        ...((blueprintPatches.theme as any) || {}),
+      },
     };
 
-    if (blueprintPatches.name) {
-      setBrandParams((prev) => ({
-        ...prev,
-        brandName: String(blueprintPatches.name),
-      }));
-    }
-    if (blueprintPatches.metadata && (blueprintPatches.metadata as any).title) {
-      setBrandParams((prev) => ({
-        ...prev,
-        headline: String((blueprintPatches.metadata as any).title),
-      }));
-    }
+    // 3. Reactively update brandParams with incoming theme, name, or copy patches
+    setBrandParams((prev) => {
+      const newPreset = (blueprintPatches.themePreset || (blueprintPatches.theme as any)?.preset || prev.themePreset) as any;
+      const newName = blueprintPatches.name ? String(blueprintPatches.name) : prev.brandName;
+      const newHeadline = (blueprintPatches.metadata as any)?.title
+        ? String((blueprintPatches.metadata as any).title)
+        : prev.headline;
+      const newDesc = (blueprintPatches.metadata as any)?.description
+        ? String((blueprintPatches.metadata as any).description)
+        : prev.description;
+      const newCta = (blueprintPatches as any)?.ctaText ? String((blueprintPatches as any).ctaText) : prev.ctaText;
 
+      return {
+        brandName: newName,
+        headline: newHeadline,
+        description: newDesc,
+        ctaText: newCta,
+        themePreset: newPreset,
+      };
+    });
+
+    // 4. Update full cloneResult state
     setCloneResult({
       ...cloneResult,
       blueprint: newBlueprint,
@@ -377,7 +354,7 @@ export function Dashboard({ initialData }: DashboardProps) {
               type="text"
               value={targetUrl}
               onChange={(e) => setTargetUrl(e.target.value)}
-              placeholder="Target URL (e.g. https://news.ycombinator.com) or local bundle path..."
+              placeholder="Target URL (e.g. https://www.aeyron.com/ or https://news.ycombinator.com)..."
               className="w-full pl-9 pr-3 py-2 bg-zinc-950 border border-zinc-800 rounded text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-600 font-mono transition-colors"
             />
           </div>
@@ -396,10 +373,10 @@ export function Dashboard({ initialData }: DashboardProps) {
         <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-zinc-800/80 font-mono text-xs">
           <span className="text-[11px] text-zinc-500">DEMO PRESETS:</span>
           <button
-            onClick={() => handlePresetSelect('sample:saas')}
+            onClick={() => handlePresetSelect('https://www.aeyron.com/')}
             className="px-2 py-0.5 rounded border border-zinc-800 bg-zinc-950 hover:bg-zinc-900 text-zinc-300 text-[11px] transition-colors"
           >
-            Studio SaaS Blueprint
+            Aeyron Technologies
           </button>
           <button
             onClick={() => handlePresetSelect('https://news.ycombinator.com')}
@@ -408,10 +385,10 @@ export function Dashboard({ initialData }: DashboardProps) {
             Hacker News Live Web
           </button>
           <button
-            onClick={() => handlePresetSelect('sample:developer-docs')}
+            onClick={() => handlePresetSelect('sample:saas')}
             className="px-2 py-0.5 rounded border border-zinc-800 bg-zinc-950 hover:bg-zinc-900 text-zinc-300 text-[11px] transition-colors"
           >
-            Technical Docs Engine
+            Studio SaaS Blueprint
           </button>
         </div>
 
@@ -519,25 +496,34 @@ export function Dashboard({ initialData }: DashboardProps) {
             {/* Theme Preset Selector */}
             <div className="md:col-span-2 pt-1">
               <label className="block text-[11px] text-zinc-400 mb-1.5">Color / UI Theme Palette Preference</label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {[
-                  { id: 'obsidian', label: 'Obsidian Mono', desc: 'Pitch black & silver' },
-                  { id: 'graphite', label: 'Graphite Steel', desc: 'Deep charcoal & metallic' },
-                  { id: 'titanium', label: 'Titanium Slate', desc: 'Cold slate & polished steel' },
-                  { id: 'zinc', label: 'Matte Zinc', desc: 'Dark neutral & pure white' },
+                  { id: 'obsidian', label: 'Obsidian Mono', dot: '#f4f4f5' },
+                  { id: 'blue', label: 'Sapphire Cobalt', dot: '#3b82f6' },
+                  { id: 'emerald', label: 'Jade Emerald', dot: '#10b981' },
+                  { id: 'purple', label: 'Royal Amethyst', dot: '#8b5cf6' },
+                  { id: 'amber', label: 'Industrial Amber', dot: '#f59e0b' },
+                  { id: 'cyan', label: 'Quantum Cyan', dot: '#06b6d4' },
+                  { id: 'rose', label: 'Crimson Rose', dot: '#f43f5e' },
+                  { id: 'graphite', label: 'Graphite Steel', dot: '#e4e4e7' },
+                  { id: 'titanium', label: 'Titanium Slate', dot: '#94a3b8' },
+                  { id: 'zinc', label: 'Matte Zinc', dot: '#ffffff' },
                 ].map((t) => (
                   <button
                     key={t.id}
                     type="button"
-                    onClick={() => setBrandParams({ ...brandParams, themePreset: t.id as any })}
-                    className={`p-2 rounded border text-left transition-colors ${
+                    onClick={() => setBrandParams({ ...brandParams, themePreset: t.id })}
+                    className={`p-2 rounded border text-left transition-colors flex items-center gap-2 ${
                       brandParams.themePreset === t.id
-                        ? 'border-zinc-500 bg-zinc-800 text-white'
+                        ? 'border-zinc-400 bg-zinc-800 text-white font-semibold'
                         : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
                     }`}
                   >
-                    <div className="font-semibold text-xs leading-tight">{t.label}</div>
-                    <div className="text-[10px] text-zinc-500 mt-0.5 leading-tight">{t.desc}</div>
+                    <span
+                      className="h-2.5 w-2.5 rounded-full flex-shrink-0"
+                      style={{ backgroundColor: t.dot }}
+                    />
+                    <div className="truncate text-xs leading-tight">{t.label}</div>
                   </button>
                 ))}
               </div>
