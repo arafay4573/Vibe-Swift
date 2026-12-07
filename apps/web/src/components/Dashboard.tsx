@@ -652,6 +652,7 @@ export function Dashboard({ initialData }: DashboardProps) {
                 blueprint={cloneResult.blueprint}
                 project={cloneResult.project}
                 brandOverrides={brandParams}
+                onInspectCode={() => setActiveTab('code')}
               />
             )}
 

@@ -52,10 +52,46 @@ export class BlueprintSynthesizer {
         totalEndpoints: apiEndpoints.length,
         totalTailwindClasses: totalClasses,
       },
+      motionProfile: pageContent?.motionProfile || {
+        has3D: false,
+        hasAnimations: true,
+        signals: ['CSS Transitions'],
+        inferredSceneType: 'ambient-motion',
+        detectedLibraries: [],
+      },
     };
   }
 
-  private static synthesizeTheme(evidence: REAEvidence): ThemeBlueprint {
+  private static synthesizeTheme(evidence: REAEvidence, pageContent?: PageContent): ThemeBlueprint {
+    const vt = pageContent?.visualTheme;
+    if (vt) {
+      return {
+        darkMode: vt.isDark,
+        colors: {
+          primary: vt.primary,
+          primaryForeground: vt.primaryForeground,
+          secondary: vt.isDark ? '#27272a' : '#f1f5f9',
+          secondaryForeground: vt.foreground,
+          background: vt.background,
+          foreground: vt.foreground,
+          muted: vt.isDark ? '#18181b' : '#f1f5f9',
+          mutedForeground: vt.mutedForeground,
+          accent: vt.primary,
+          accentForeground: vt.primaryForeground,
+          border: vt.border,
+          card: vt.card,
+          cardForeground: vt.cardForeground,
+        },
+        typography: {
+          fontSans: vt.fontSans,
+          fontHeading: vt.fontSans,
+          baseSize: '15px',
+          headingScale: '1.2',
+        },
+        borderRadius: '0.5rem',
+      };
+    }
+
     return {
       darkMode: true,
       colors: {
@@ -94,13 +130,13 @@ export class BlueprintSynthesizer {
     const secondaryCta = pageContent?.hero?.secondaryCta;
     const heroImage = pageContent?.hero?.image || pageContent?.images?.[0];
 
-    // 1. Always add Navbar with real nav links
+    // 1. Always add Navbar with real nav links and extracted logo
     const navLinks = pageContent?.navLinks || [];
-    list.push(this.createNavbarComponent(brand, navLinks, ctaText, pageContent?.logoUrl));
+    list.push(this.createNavbarComponent(brand, navLinks, ctaText, pageContent?.logoUrl, pageContent?.logoSvg));
     addedNames.add('Navbar');
 
-    // 2. Hero with real content
-    list.push(this.createHeroComponent(heroHeading, heroDesc, ctaText, heroImage, secondaryCta));
+    // 2. Hero with real content & 3D/motion signals
+    list.push(this.createHeroComponent(heroHeading, heroDesc, ctaText, heroImage, secondaryCta, pageContent?.hasInteractive3D, pageContent?.motionCues));
     addedNames.add('HeroSection');
 
     // 3. Sections from extracted page structure (preserve up to 8 real sections)
@@ -165,7 +201,7 @@ export class BlueprintSynthesizer {
     return attempt;
   }
 
-  private static createNavbarComponent(brand: string, navLinks: Array<{ text: string; href: string }>, ctaText = 'Get Started', logoUrl?: string): VibeComponent {
+  private static createNavbarComponent(brand: string, navLinks: Array<{ text: string; href: string }>, ctaText = 'Get Started', logoUrl?: string, logoSvg?: string): VibeComponent {
     const links = navLinks.length > 0
       ? navLinks.slice(0, 6)
       : [{ text: 'Home', href: '/' }, { text: 'Services', href: '#services' }, { text: 'About', href: '#about' }, { text: 'Contact', href: '#contact' }];
@@ -181,7 +217,7 @@ export class BlueprintSynthesizer {
       tailwindClasses: ['sticky', 'top-0', 'z-50', 'w-full', 'border-b', 'border-border', 'bg-background/95', 'backdrop-blur'],
       lucideIcons: ['Menu', 'X'],
       isClientComponent: true,
-      rawSnippet: JSON.stringify({ brand, links, ctaText, logoUrl }),
+      rawSnippet: JSON.stringify({ brand, links, ctaText, logoUrl, logoSvg }),
     };
   }
 
@@ -190,7 +226,9 @@ export class BlueprintSynthesizer {
     desc: string,
     ctaText: string,
     heroImage?: { url: string; alt: string },
-    secondaryCta?: string
+    secondaryCta?: string,
+    hasInteractive3D?: boolean,
+    motionCues?: string[]
   ): VibeComponent {
     return {
       id: 'comp-herosection',
@@ -203,7 +241,7 @@ export class BlueprintSynthesizer {
       tailwindClasses: ['relative', 'py-24', 'md:py-32', 'border-b', 'border-zinc-800', 'bg-zinc-950'],
       lucideIcons: ['ArrowRight', 'Terminal'],
       isClientComponent: false,
-      rawSnippet: JSON.stringify({ heading, desc, ctaText, secondaryCta, heroImage }),
+      rawSnippet: JSON.stringify({ heading, desc, ctaText, secondaryCta, heroImage, hasInteractive3D: hasInteractive3D ?? true, motionCues: motionCues ?? [] }),
     };
   }
 
@@ -328,19 +366,31 @@ export class BlueprintSynthesizer {
       },
     ];
 
-    // Add routes from nav links if they look like separate pages
-    for (const link of navLinks.slice(0, 4)) {
+    // Add routes from nav links with crawled or synthesized sub-page sections
+    for (const link of navLinks.slice(0, 6)) {
       const href = link.href;
-      if (href && href !== '/' && !href.startsWith('#') && !href.startsWith('http') && href.length < 30) {
-        const seg = href.replace(/^\//, '').split('/')[0];
-        if (seg && !routes.find(r => r.path === `/${seg}`)) {
+      if (href && href !== '/' && !href.startsWith('#') && !href.startsWith('http') && href.length < 40) {
+        const cleanPath = `/${href.replace(/^\//, '').split('?')[0]}`;
+        if (cleanPath !== '/' && !routes.find((r) => r.path === cleanPath)) {
+          const crawled = pageContent?.subPages?.[cleanPath];
+          const fallbackSections = (pageContent?.sections || []).slice(0, 3).map((s) => ({
+            id: s.id,
+            heading: s.heading,
+            eyebrow: s.eyebrow,
+            body: s.body,
+            type: s.type,
+            items: s.items,
+            images: s.images,
+          }));
+
           routes.push({
-            path: `/${seg}`,
+            path: cleanPath,
             name: link.text,
-            title: link.text,
-            description: `${link.text} page`,
+            title: crawled?.title || `${link.text} — ${pageContent?.brand || title}`,
+            description: crawled?.description || `Explore ${link.text.toLowerCase()} capabilities, solutions, and architecture.`,
             componentIds: ['comp-navbar', 'comp-footer'],
             isDynamic: false,
+            sections: crawled?.sections?.length ? crawled.sections : fallbackSections,
           });
         }
       }

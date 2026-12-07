@@ -9,7 +9,7 @@ import {
 } from '../types/rea.js';
 import { parseHTMLToSnapshot } from '../utils/dom-scanner.js';
 import { decodeHtmlEntities } from '../utils/html-decoder.js';
-import { extractRichPageContent, type PageContent } from '../utils/html-extractor.js';
+import { extractRichPageContent, extractSubPageFromHtml, type PageContent, type SubPageContent } from '../utils/html-extractor.js';
 import { SAMPLE_SAAS_EVIDENCE } from './samples.js';
 import { defaultLogger, Logger } from '../utils/logger.js';
 
@@ -148,6 +148,56 @@ export class REARunner {
         // Extract rich page content
         const pageContent = extractRichPageContent(html, normalizedTarget);
 
+        // Crawl up to 5 internal routes in parallel (3.5s timeout each) for full sub-page layouts
+        const origin = new URL(normalizedTarget).origin;
+        const internalRoutes: Array<{ path: string; name: string; fullUrl: string }> = [];
+        const seenPaths = new Set<string>(['/']);
+
+        for (const link of pageContent.navLinks) {
+          try {
+            const resolved = new URL(link.href, normalizedTarget);
+            if (resolved.origin === origin && !seenPaths.has(resolved.pathname) && resolved.pathname.length < 40) {
+              seenPaths.add(resolved.pathname);
+              internalRoutes.push({ path: resolved.pathname, name: link.text, fullUrl: resolved.href });
+            }
+          } catch {}
+          if (internalRoutes.length >= 5) break;
+        }
+
+        if (internalRoutes.length > 0) {
+          const subPages: Record<string, SubPageContent> = {};
+          const crawlResults = await Promise.allSettled(
+            internalRoutes.map(async (rt) => {
+              const subCtrl = new AbortController();
+              const subTimer = setTimeout(() => subCtrl.abort(), 3500);
+              try {
+                const subRes = await fetch(rt.fullUrl, {
+                  headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                    Accept: 'text/html,application/xhtml+xml',
+                  },
+                  redirect: 'follow',
+                  signal: subCtrl.signal,
+                });
+                clearTimeout(subTimer);
+                if (!subRes.ok) return null;
+                const subHtml = await subRes.text();
+                return extractSubPageFromHtml(subHtml, rt.path, rt.fullUrl, rt.name);
+              } catch {
+                clearTimeout(subTimer);
+                return null;
+              }
+            })
+          );
+
+          for (const cr of crawlResults) {
+            if (cr.status === 'fulfilled' && cr.value) {
+              subPages[cr.value.path] = cr.value;
+            }
+          }
+          pageContent.subPages = subPages;
+        }
+
         this.logger.info(`REA analysis completed in ${Date.now() - new Date(timestamp).getTime()}ms`);
 
         // Build enriched DOM tree children from sections
@@ -205,7 +255,7 @@ export class REARunner {
           diagnostics: [
             {
               level: 'info',
-              message: `Native web ingest completed for ${normalizedTarget}. Extracted ${pageContent.sections.length} sections, ${pageContent.headings.length} headings, ${pageContent.navLinks.length} nav links.`,
+              message: `Native web ingest completed for ${normalizedTarget}. Extracted ${pageContent.sections.length} sections, ${pageContent.headings.length} headings, ${pageContent.navLinks.length} nav links. Motion/3D cues: ${(pageContent.motionProfile?.signals || ['CSS Transitions']).join(', ')}.`,
               timestamp,
             },
           ],

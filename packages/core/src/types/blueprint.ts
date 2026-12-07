@@ -91,6 +91,15 @@ export interface RouteBlueprint {
   description: string;
   componentIds: string[];
   isDynamic: boolean;
+  sections?: Array<{
+    id?: string;
+    heading: string;
+    eyebrow?: string;
+    body: string;
+    type?: string;
+    items?: Array<{ title: string; description: string; image?: string; linkText?: string; linkHref?: string }>;
+    images?: Array<{ url: string; alt?: string }>;
+  }>;
 }
 
 export interface APIEndpointBlueprint {
@@ -122,5 +131,12 @@ export interface VibeBlueprint {
     totalRoutes: number;
     totalEndpoints: number;
     totalTailwindClasses: number;
+  };
+  motionProfile?: {
+    has3D: boolean;
+    hasAnimations: boolean;
+    signals: string[];
+    inferredSceneType: string;
+    detectedLibraries: string[];
   };
 }

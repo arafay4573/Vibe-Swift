@@ -47,11 +47,29 @@ export interface ExtractedVisualTheme {
   fontSans: string;
 }
 
+export interface SubPageContent {
+  path: string;
+  name: string;
+  title: string;
+  description: string;
+  sections: ExtractedSection[];
+  ctaText: string;
+}
+
+export interface MotionProfile {
+  has3D: boolean;
+  hasAnimations: boolean;
+  signals: string[];
+  inferredSceneType: 'webgl-mesh' | 'spline-embed' | 'css-3d-cards' | 'ambient-motion';
+  detectedLibraries: string[];
+}
+
 export interface PageContent {
   title: string;
   description: string;
   brand: string;
   logoUrl?: string;
+  logoSvg?: string;
   headings: string[];
   navLinks: Array<{ text: string; href: string }>;
   hero: {
@@ -69,6 +87,10 @@ export interface PageContent {
   footerLinks: Array<{ text: string; href: string }>;
   footerText: string;
   visualTheme?: ExtractedVisualTheme;
+  hasInteractive3D?: boolean;
+  motionCues?: string[];
+  motionProfile?: MotionProfile;
+  subPages?: Record<string, SubPageContent>;
 }
 
 function cleanText(raw: string): string {
@@ -83,6 +105,18 @@ function cleanText(raw: string): string {
 function resolveUrl(rawUrl: string, baseUrl: string): string {
   const decoded = decodeHtmlEntities(rawUrl.trim());
   if (!decoded || decoded.startsWith('data:') || decoded.startsWith('javascript:')) return '';
+
+  // Unwrap Next.js /_next/image?url=... proxy URLs to underlying asset URL
+  if (decoded.includes('/_next/image')) {
+    try {
+      const parsed = new URL(decoded, baseUrl);
+      const innerUrl = parsed.searchParams.get('url');
+      if (innerUrl) {
+        return resolveUrl(innerUrl, baseUrl);
+      }
+    } catch {}
+  }
+
   try {
     return new URL(decoded, baseUrl).href;
   } catch {
@@ -261,11 +295,12 @@ function extractBalancedTagBlocks(html: string, tagName: string, maxBlocks = 16)
 function extractImagesFromHtml(fragment: string, baseUrl: string, limit = 8): Array<{ url: string; alt: string }> {
   const images: Array<{ url: string; alt: string }> = [];
   const seen = new Set<string>();
-  const imgRegex = /<img[^>]+(?:src|data-src)=["']([^"']+)["'][^>]*>/gi;
+  const imgRegex = /<img[^>]+(?:src|data-src|srcset)=["']([^"']+)["'][^>]*>/gi;
   let match;
 
   while ((match = imgRegex.exec(fragment)) !== null && images.length < limit) {
-    const resolved = resolveUrl(match[1], baseUrl);
+    const rawCandidate = match[1].split(',')[0].trim().split(/\s+/)[0];
+    const resolved = resolveUrl(rawCandidate, baseUrl);
     if (!resolved || seen.has(resolved)) continue;
     if (resolved.includes('1x1') || resolved.includes('pixel')) continue;
     seen.add(resolved);
@@ -464,6 +499,15 @@ export function extractRichPageContent(rawHtml: string, normalizedTarget: string
   const headerImages = extractImagesFromHtml(navHtml, normalizedTarget, 2);
   const logoUrl = headerImages[0]?.url;
 
+  // Extract inline SVG brand logo from header if no raster logo or as primary mark
+  let logoSvg: string | undefined;
+  const headerSvgMatch = navHtml.match(/<svg[^>]*>[\s\S]{10,4000}?<\/svg>/i);
+  if (headerSvgMatch && !/<script/i.test(headerSvgMatch[0])) {
+    logoSvg = headerSvgMatch[0]
+      .replace(/\s(width|height)=["'][^"']*["']/gi, '')
+      .replace(/<svg/i, '<svg class="h-6 w-auto"');
+  }
+
   const footerBlocks = extractBalancedTagBlocks(html, 'footer', 2);
   const footerHtml = footerBlocks.map((b) => b.inner).join(' ');
   const footerLinks = extractLinksFromHtml(footerHtml, normalizedTarget, 12);
@@ -561,11 +605,73 @@ export function extractRichPageContent(rawHtml: string, normalizedTarget: string
   if (rawHtml.includes('wp-content') || rawHtml.includes('wordpress')) detectedFrameworks.push('WordPress');
   if (rawHtml.includes('vue') || rawHtml.includes('data-v-')) detectedFrameworks.push('Vue');
 
+  // 8. Detect 3D / Canvas / Motion cues across HTML, scripts, stylesheets, and inline styles
+  const motionCues: string[] = [];
+  const detectedLibraries: string[] = [];
+  const lowerRaw = rawHtml.toLowerCase();
+
+  if (lowerRaw.includes('<canvas') || lowerRaw.includes('webgl') || lowerRaw.includes('getcontext("webgl') || lowerRaw.includes("getcontext('webgl")) {
+    motionCues.push('WebGL/Canvas');
+  }
+  if (lowerRaw.includes('three') || lowerRaw.includes('@react-three') || lowerRaw.includes('three.min.js')) {
+    motionCues.push('Three.js');
+    detectedLibraries.push('three');
+  }
+  if (lowerRaw.includes('spline') || lowerRaw.includes('@splinetool')) {
+    motionCues.push('Spline 3D');
+    detectedLibraries.push('@splinetool/react-spline');
+  }
+  if (lowerRaw.includes('babylon')) {
+    motionCues.push('Babylon.js');
+    detectedLibraries.push('@babylonjs/core');
+  }
+  if (lowerRaw.includes('framer-motion') || lowerRaw.includes('data-framer')) {
+    motionCues.push('Framer Motion');
+    detectedLibraries.push('framer-motion');
+  }
+  if (lowerRaw.includes('gsap') || lowerRaw.includes('scrolltrigger')) {
+    motionCues.push('GSAP');
+    detectedLibraries.push('gsap');
+  }
+  if (lowerRaw.includes('lottie')) {
+    motionCues.push('Lottie');
+    detectedLibraries.push('lottie-web');
+  }
+  if (lowerRaw.includes('lenis') || lowerRaw.includes('data-aos')) {
+    motionCues.push('Scroll Motion');
+  }
+  if (/@keyframes\s+/i.test(rawHtml) || /preserve-3d|perspective\(/i.test(rawHtml)) {
+    motionCues.push('CSS 3D / Keyframes');
+  }
+  if (/<animate(?:Transform|Motion)?\b/i.test(rawHtml)) {
+    motionCues.push('SVG Motion');
+  }
+
+  const has3D = motionCues.some((c) => ['WebGL/Canvas', 'Three.js', 'Spline 3D', 'Babylon.js', 'CSS 3D / Keyframes'].includes(c));
+  const hasAnimations = motionCues.length > 0 || /transition-|animate-/i.test(rawHtml);
+  const inferredSceneType: MotionProfile['inferredSceneType'] = motionCues.includes('Spline 3D')
+    ? 'spline-embed'
+    : motionCues.includes('Three.js') || motionCues.includes('WebGL/Canvas')
+    ? 'webgl-mesh'
+    : motionCues.includes('CSS 3D / Keyframes')
+    ? 'css-3d-cards'
+    : 'ambient-motion';
+
+  const motionProfile: MotionProfile = {
+    has3D,
+    hasAnimations,
+    signals: motionCues.length > 0 ? motionCues : ['CSS Transitions'],
+    inferredSceneType,
+    detectedLibraries,
+  };
+  const hasInteractive3D = has3D;
+
   return {
     title,
     description,
     brand,
     logoUrl,
+    logoSvg,
     headings,
     navLinks,
     hero: {
@@ -582,5 +688,20 @@ export function extractRichPageContent(rawHtml: string, normalizedTarget: string
     footerLinks,
     footerText,
     visualTheme,
+    hasInteractive3D,
+    motionCues: motionProfile.signals,
+    motionProfile,
+  };
+}
+
+export function extractSubPageFromHtml(rawHtml: string, routePath: string, baseUrl: string, routeName: string): SubPageContent {
+  const parsed = extractRichPageContent(rawHtml, baseUrl);
+  return {
+    path: routePath,
+    name: routeName,
+    title: parsed.hero.heading || parsed.title || routeName,
+    description: parsed.hero.subheading || parsed.description,
+    sections: parsed.sections,
+    ctaText: parsed.ctaText || 'Get Started',
   };
 }

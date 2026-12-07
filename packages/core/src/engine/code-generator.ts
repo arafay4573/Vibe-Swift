@@ -1,24 +1,30 @@
 import { VibeBlueprint, VibeComponent, ThemeBlueprint, RouteBlueprint, APIEndpointBlueprint } from '../types/blueprint.js';
 import { CloneOptions, GeneratedFile, GeneratedProject } from '../types/synthesis.js';
 import { decodeHtmlEntities } from '../utils/html-decoder.js';
-import type { PageContent } from '../rea/rea-runner.js';
 
 export class CodeGenerator {
   static generate(blueprint: VibeBlueprint, options: CloneOptions = {}): GeneratedProject {
     const rawProjectName = options.projectName || blueprint.name;
     const cleanProjectName = decodeHtmlEntities(rawProjectName)
       .toLowerCase()
-      .replace(/[^a-z0-9_-]/g, '-');
+      .replace(/[^a-z0-9_-]/g, '-')
+      .replace(/^-+|-+$/g, '') || 'vibe-swift-clone';
     const files: GeneratedFile[] = [];
 
-    // Extract page content if available
-    const pageContent = (blueprint as any)._pageContent as PageContent | undefined;
-
+    // 1. Root configuration files
     files.push(this.generatePackageJson(cleanProjectName));
+    files.push(this.generateNextConfig());
     files.push(this.generateTsConfig());
     files.push(this.generateTailwindConfig(blueprint.theme));
     files.push(this.generatePostcssConfig());
+
+    // 2. Data & Styles
+    files.push(this.generateSiteContentFile(blueprint));
+    files.push(this.generateSiteBlueprintFile(blueprint));
     files.push(this.generateGlobalsCss(blueprint.theme));
+    files.push(this.generateMotionCssFile());
+
+    // 3. App Router Layout & Pages
     files.push(this.generateRootLayout(blueprint));
     files.push(this.generateHomePage(blueprint));
 
@@ -28,16 +34,22 @@ export class CodeGenerator {
       }
     }
 
+    // 4. Reconstructed Components in src/components/<PascalCase>.tsx
+    files.push(this.generateInteractiveHeroVisual());
+    files.push(this.generateThreeSceneScaffold(blueprint));
+    files.push(this.generateMotionSectionsFile());
     for (const comp of blueprint.components) {
       files.push(this.generateComponentFile(comp, blueprint.theme, blueprint));
     }
 
+    // 5. API Routes
     if (options.includeMockApi !== false && blueprint.apiEndpoints.length > 0) {
       for (const ep of blueprint.apiEndpoints) {
         files.push(this.generateApiRoute(ep));
       }
     }
 
+    // 6. README
     const readme = this.generateReadme(blueprint, cleanProjectName);
     files.push({ path: 'README.md', content: readme, type: 'doc', description: 'Project README' });
 
@@ -58,6 +70,22 @@ export class CodeGenerator {
       summary: `Synthesized ${files.length} Next.js files with ${blueprint.components.length} components from ${blueprint.sourceTarget}.`,
       readme,
     };
+  }
+
+  private static getComponentFileBase(comp: VibeComponent): string {
+    if (comp.category === 'hero' || comp.name === 'HeroSection') return 'Hero';
+    if (comp.category === 'navigation' || comp.name === 'Navbar') return 'Navbar';
+    if (comp.category === 'footer' || comp.name === 'Footer') return 'Footer';
+    return comp.name;
+  }
+
+  private static parseSnippet(comp?: VibeComponent): Record<string, any> {
+    if (!comp?.rawSnippet) return {};
+    try {
+      return JSON.parse(comp.rawSnippet);
+    } catch {
+      return {};
+    }
   }
 
   private static generatePackageJson(projectName: string): GeneratedFile {
@@ -93,6 +121,20 @@ export class CodeGenerator {
     return { path: 'package.json', content, type: 'config' };
   }
 
+  private static generateNextConfig(): GeneratedFile {
+    const content = `/** @type {import('next').NextConfig} */
+const nextConfig = {
+  reactStrictMode: true,
+  images: {
+    unoptimized: true,
+  },
+};
+
+export default nextConfig;
+`;
+    return { path: 'next.config.mjs', content, type: 'config' };
+  }
+
   private static generateTsConfig(): GeneratedFile {
     const content = `{
   "compilerOptions": {
@@ -110,7 +152,7 @@ export class CodeGenerator {
     "jsx": "preserve",
     "incremental": true,
     "plugins": [{ "name": "next" }],
-    "paths": { "@/*": ["./*"] }
+    "paths": { "@/*": ["./src/*"] }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
   "exclude": ["node_modules"]
@@ -133,9 +175,9 @@ export class CodeGenerator {
 const config: Config = {
   darkMode: ["class"],
   content: [
-    "./pages/**/*.{js,ts,jsx,tsx,mdx}",
-    "./components/**/*.{js,ts,jsx,tsx,mdx}",
-    "./app/**/*.{js,ts,jsx,tsx,mdx}",
+    "./src/pages/**/*.{js,ts,jsx,tsx,mdx}",
+    "./src/components/**/*.{js,ts,jsx,tsx,mdx}",
+    "./src/app/**/*.{js,ts,jsx,tsx,mdx}",
   ],
   theme: {
     extend: {
@@ -164,6 +206,73 @@ export default config;
     return { path: 'tailwind.config.ts', content, type: 'config' };
   }
 
+  private static generateSiteContentFile(blueprint: VibeBlueprint): GeneratedFile {
+    const navComp = blueprint.components.find((c) => c.category === 'navigation');
+    const heroComp = blueprint.components.find((c) => c.category === 'hero');
+    const footerComp = blueprint.components.find((c) => c.category === 'footer');
+
+    const navSn = this.parseSnippet(navComp);
+    const heroSn = this.parseSnippet(heroComp);
+    const footerSn = this.parseSnippet(footerComp);
+
+    const brand = navSn.brand || decodeHtmlEntities(blueprint.name).split(/[—|,]/)[0].trim() || 'Brand';
+    const bodySections = blueprint.components
+      .filter((c) => c.category !== 'navigation' && c.category !== 'hero' && c.category !== 'footer')
+      .map((c) => {
+        const sn = this.parseSnippet(c);
+        return {
+          id: c.id,
+          component: this.getComponentFileBase(c),
+          category: c.category,
+          heading: decodeHtmlEntities(sn.heading || c.name),
+          eyebrow: decodeHtmlEntities(sn.eyebrow || c.category.toUpperCase()),
+          body: decodeHtmlEntities(sn.body || c.description),
+          items: Array.isArray(sn.items) ? sn.items : [],
+          images: Array.isArray(sn.images) ? sn.images : [],
+          cta: sn.cta || null,
+        };
+      });
+
+    const dataObj = {
+      sourceTarget: blueprint.sourceTarget,
+      brand,
+      logoUrl: navSn.logoUrl || null,
+      logoSvg: navSn.logoSvg || null,
+      hasInteractive3D: Boolean(heroSn.hasInteractive3D ?? true),
+      title: decodeHtmlEntities(blueprint.metadata.title),
+      description: decodeHtmlEntities(blueprint.metadata.description),
+      navLinks: Array.isArray(navSn.links) ? navSn.links : [],
+      hero: {
+        heading: decodeHtmlEntities(heroSn.heading || blueprint.metadata.title),
+        subheading: decodeHtmlEntities(heroSn.desc || blueprint.metadata.description),
+        primaryCta: decodeHtmlEntities(heroSn.ctaText || navSn.ctaText || 'Get Started'),
+        secondaryCta: heroSn.secondaryCta ? decodeHtmlEntities(heroSn.secondaryCta) : null,
+        image: heroSn.heroImage || null,
+      },
+      sections: bodySections,
+      routes: blueprint.routes.map((r) => ({
+        path: r.path,
+        name: r.name,
+        title: r.title,
+        description: r.description,
+        sections: r.sections || [],
+      })),
+      footer: {
+        text: decodeHtmlEntities(footerSn.footerText || `${brand} — All rights reserved`),
+        links: Array.isArray(footerSn.footerLinks) ? footerSn.footerLinks : [],
+      },
+    };
+
+    const content = `export const siteContent = ${JSON.stringify(dataObj, null, 2)} as const;
+`;
+    return {
+      path: 'src/data/site-content.ts',
+      content,
+      type: 'config',
+      description: 'Extracted target site metadata, navigation, hero, ordered sections, and footer data',
+    };
+  }
+
   private static generateGlobalsCss(theme: ThemeBlueprint): GeneratedFile {
     const c = theme.colors;
     const content = `@tailwind base;
@@ -185,7 +294,7 @@ export default config;
     --accent: ${c.accent || '#27272a'};
     --accent-foreground: ${c.accentForeground || '#f4f4f5'};
     --border: ${c.border || '#27272a'};
-    --radius: ${theme.borderRadius || '0.375rem'};
+    --radius: ${theme.borderRadius || '0.5rem'};
   }
 }
 
@@ -194,81 +303,386 @@ body {
   background-color: var(--background);
   font-family: ${theme.typography.fontSans};
 }
-
-/* Utility: styled primary button using theme tokens */
-.btn-primary {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  border-radius: var(--radius);
-  border: 1px solid var(--primary);
-  background-color: var(--primary);
-  color: var(--primary-foreground);
-  font-size: 0.75rem;
-  font-weight: 500;
-  transition: opacity 0.15s ease, transform 0.15s ease;
-  cursor: pointer;
-}
-.btn-primary:hover { opacity: 0.9; transform: translateY(-1px); }
-
-.btn-secondary {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background-color: var(--card);
-  color: var(--foreground);
-  font-size: 0.75rem;
-  font-weight: 500;
-  transition: border-color 0.15s ease;
-  cursor: pointer;
-}
-.btn-secondary:hover { border-color: var(--primary); }
 `;
-    return { path: 'app/globals.css', content, type: 'style' };
+    return { path: 'src/app/globals.css', content, type: 'style' };
+  }
+
+  private static generateSiteBlueprintFile(blueprint: VibeBlueprint): GeneratedFile {
+    const manifest = {
+      id: blueprint.id,
+      name: decodeHtmlEntities(blueprint.name),
+      sourceTarget: blueprint.sourceTarget,
+      frameworksDetected: blueprint.frameworksDetected,
+      motionProfile: blueprint.motionProfile || {
+        has3D: false,
+        hasAnimations: true,
+        signals: ['CSS Transitions'],
+        inferredSceneType: 'ambient-motion',
+        detectedLibraries: [],
+      },
+      theme: blueprint.theme,
+      routes: blueprint.routes.map((r) => ({
+        path: r.path,
+        name: r.name,
+        title: r.title,
+      })),
+      components: blueprint.components.map((c) => ({
+        id: c.id,
+        name: c.name,
+        category: c.category,
+        description: decodeHtmlEntities(c.description),
+        isClientComponent: c.isClientComponent,
+      })),
+      summaryStats: blueprint.summaryStats,
+    };
+
+    const content = `/**
+ * Synthesized Architectural Blueprint & Motion Profile
+ * Generated by Vibe Swift (morluto/rea reverse-engineering engine)
+ */
+export const siteBlueprint = ${JSON.stringify(manifest, null, 2)} as const;
+
+export type SiteBlueprint = typeof siteBlueprint;
+`;
+    return {
+      path: 'src/data/site-blueprint.ts',
+      content,
+      type: 'config',
+      description: 'Typed architectural blueprint, route manifest, and detected 3D/motion profile',
+    };
+  }
+
+  private static generateMotionCssFile(): GeneratedFile {
+    const content = `/* Synthesized Motion & 3D Surface Utilities */
+@keyframes vibeFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vibeFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.vibe-reveal {
+  animation: vibeFadeUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.vibe-float {
+  animation: vibeFloat 5s ease-in-out infinite;
+}
+
+.vibe-card-3d {
+  transition: transform 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+  transform-style: preserve-3d;
+}
+
+.vibe-card-3d:hover {
+  transform: perspective(900px) translateY(-3px) rotateX(1.5deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vibe-reveal,
+  .vibe-float,
+  .vibe-card-3d {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}
+`;
+    return {
+      path: 'src/styles/motion.css',
+      content,
+      type: 'style',
+      description: 'Keyframes, 3D card perspective utilities, and reduced-motion guards',
+    };
+  }
+
+  private static generateThreeSceneScaffold(blueprint: VibeBlueprint): GeneratedFile {
+    const mp = blueprint.motionProfile;
+    const signals = JSON.stringify(mp?.signals || ['CSS Transitions']);
+    const sceneType = mp?.inferredSceneType || 'webgl-mesh';
+    const content = `"use client";
+
+import React, { useEffect, useRef } from "react";
+
+export interface ThreeSceneScaffoldProps {
+  /** Primary accent hex color (defaults to CSS --primary token) */
+  accentColor?: string;
+  /** Number of 3D lattice nodes */
+  nodeCount?: number;
+  /** Base rotation speed */
+  rotationSpeed?: number;
+  /** Enable pointer-driven 3D tilt */
+  interactive?: boolean;
+  /** Detected scene profile from target site */
+  sceneType?: "webgl-mesh" | "spline-embed" | "css-3d-cards" | "ambient-motion";
+  className?: string;
+}
+
+/**
+ * 3D Scene Scaffold generated from target motion profile.
+ * Detected signals: ${signals}
+ *
+ * Uses a zero-dependency 3D-projected HTML5 Canvas lattice out of the box.
+ * Swap the canvas body with @react-three/fiber (<Canvas />) or @splinetool/react-spline
+ * if you want full WebGL shaders or an external Spline scene.
+ */
+export function ThreeSceneScaffold({
+  accentColor,
+  nodeCount = 36,
+  rotationSpeed = 0.005,
+  interactive = true,
+  sceneType = "${sceneType}",
+  className = "",
+}: ThreeSceneScaffoldProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let animId = 0;
+    let pointerX = 0;
+    let pointerY = 0;
+    let angle = 0;
+
+    const nodes = Array.from({ length: nodeCount }, (_, i) => {
+      const phi = Math.acos(1 - (2 * (i + 0.5)) / nodeCount);
+      const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+      return {
+        x: Math.cos(theta) * Math.sin(phi),
+        y: Math.sin(theta) * Math.sin(phi),
+        z: Math.cos(phi),
+      };
+    });
+
+    const onMove = (e: MouseEvent) => {
+      if (!interactive) return;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      pointerX = ((e.clientX - rect.left) / rect.width - 0.5) * 1.4;
+      pointerY = ((e.clientY - rect.top) / rect.height - 0.5) * 1.4;
+    };
+
+    if (interactive) canvas.addEventListener("mousemove", onMove);
+
+    const render = () => {
+      const w = (canvas.width = Math.max(240, canvas.offsetWidth) * (window.devicePixelRatio || 1));
+      const h = (canvas.height = Math.max(180, canvas.offsetHeight) * (window.devicePixelRatio || 1));
+      ctx.clearRect(0, 0, w, h);
+
+      const primary =
+        accentColor ||
+        getComputedStyle(document.documentElement).getPropertyValue("--primary").trim() ||
+        "#3b82f6";
+
+      angle += rotationSpeed;
+      const rotY = angle + pointerX * 0.8;
+      const rotX = 0.35 + pointerY * 0.6;
+      const radius = Math.min(w, h) * 0.34;
+      const cx = w / 2;
+      const cy = h / 2;
+
+      const projected = nodes.map((n) => {
+        const x1 = n.x * Math.cos(rotY) - n.z * Math.sin(rotY);
+        const z1 = n.x * Math.sin(rotY) + n.z * Math.cos(rotY);
+        const y2 = n.y * Math.cos(rotX) - z1 * Math.sin(rotX);
+        const z2 = n.y * Math.sin(rotX) + z1 * Math.cos(rotX);
+        const scale = 2.2 / (2.8 - z2);
+        return { x: cx + x1 * radius * scale, y: cy + y2 * radius * scale, z: z2, scale };
+      });
+
+      ctx.strokeStyle = primary;
+      for (let i = 0; i < projected.length; i++) {
+        for (let j = i + 1; j < projected.length; j++) {
+          const dist = Math.hypot(projected[i].x - projected[j].x, projected[i].y - projected[j].y);
+          if (dist < radius * 0.85) {
+            ctx.globalAlpha = Math.max(0.08, 0.35 * (1 - dist / (radius * 0.85)));
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(projected[i].x, projected[i].y);
+            ctx.lineTo(projected[j].x, projected[j].y);
+            ctx.stroke();
+          }
+        }
+      }
+
+      for (const p of projected) {
+        ctx.globalAlpha = Math.max(0.25, (p.z + 1.2) / 2.2);
+        ctx.fillStyle = primary;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 2.5 * p.scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      animId = requestAnimationFrame(render);
+    };
+
+    render();
+    return () => {
+      cancelAnimationFrame(animId);
+      if (interactive) canvas.removeEventListener("mousemove", onMove);
+    };
+  }, [accentColor, nodeCount, rotationSpeed, interactive]);
+
+  return (
+    <div className={\`relative w-full h-72 rounded-lg border border-border bg-card overflow-hidden \${className}\`}>
+      <canvas ref={canvasRef} className="w-full h-full block cursor-grab" />
+      <div className="absolute bottom-3 left-3 text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded bg-background/80 border border-border text-primary">
+        3D Scaffold // {sceneType}
+      </div>
+    </div>
+  );
+}
+`;
+    return {
+      path: 'src/components/ThreeSceneScaffold.tsx',
+      content,
+      type: 'component',
+      description: 'Configurable 3D scene scaffold with WebGL/Spline integration notes',
+    };
+  }
+
+  private static generateMotionSectionsFile(): GeneratedFile {
+    const content = `"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+
+export interface MotionSectionProps {
+  children: React.ReactNode;
+  delayMs?: number;
+  variant?: "fade-up" | "subtle";
+  className?: string;
+}
+
+/**
+ * Scroll-triggered reveal wrapper for reconstructed page sections.
+ */
+export function MotionSection({
+  children,
+  delayMs = 0,
+  variant = "fade-up",
+  className = "",
+}: MotionSectionProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.1 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const transformClass =
+    variant === "fade-up"
+      ? visible
+        ? "opacity-100 translate-y-0"
+        : "opacity-0 translate-y-4"
+      : visible
+      ? "opacity-100"
+      : "opacity-0";
+
+  return (
+    <div
+      ref={ref}
+      style={{ transitionDelay: \`\${delayMs}ms\` }}
+      className={\`transition-all duration-500 ease-out \${transformClass} \${className}\`}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function MotionCard({
+  children,
+  hoverLift = true,
+  className = "",
+}: {
+  children: React.ReactNode;
+  hoverLift?: boolean;
+  className?: string;
+}) {
+  return (
+    <div className={\`\${hoverLift ? "vibe-card-3d" : ""} \${className}\`}>
+      {children}
+    </div>
+  );
+}
+`;
+    return {
+      path: 'src/components/MotionSections.tsx',
+      content,
+      type: 'component',
+      description: 'IntersectionObserver section reveal and 3D hover-lift card wrappers',
+    };
   }
 
   private static generateRootLayout(blueprint: VibeBlueprint): GeneratedFile {
-    const cleanTitle = decodeHtmlEntities(blueprint.metadata.title);
-    const cleanDesc = decodeHtmlEntities(blueprint.metadata.description);
+    const cleanTitle = decodeHtmlEntities(blueprint.metadata.title).replace(/"/g, '\\"');
+    const cleanDesc = decodeHtmlEntities(blueprint.metadata.description).replace(/"/g, '\\"');
+    const htmlClass = blueprint.theme.darkMode ? 'dark' : '';
 
     const content = `import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
-import { Navbar } from "@/components/navbar";
-import { Footer } from "@/components/footer";
+import "../styles/motion.css";
+import { Navbar } from "@/components/Navbar";
+import { Footer } from "@/components/Footer";
 
 const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "${cleanTitle.replace(/"/g, '\\"')}",
-  description: "${cleanDesc.replace(/"/g, '\\"')}",
+  title: "${cleanTitle}",
+  description: "${cleanDesc}",
 };
 
 export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
-    return (
-      <html lang="en" className="dark">
-        <body className={\`\${inter.className} min-h-screen flex flex-col bg-background text-foreground antialiased\`}>
-          <Navbar />
-          <main className="flex-1">{children}</main>
-          <Footer />
-        </body>
-      </html>
-    );
+  return (
+    <html lang="en" className="${htmlClass}">
+      <body className={\`\${inter.className} min-h-screen flex flex-col bg-background text-foreground antialiased\`}>
+        <Navbar />
+        <main className="flex-1">{children}</main>
+        <Footer />
+      </body>
+    </html>
+  );
 }
 `;
-    return { path: 'app/layout.tsx', content, type: 'layout' };
+    return { path: 'src/app/layout.tsx', content, type: 'layout' };
   }
 
   private static generateHomePage(blueprint: VibeBlueprint): GeneratedFile {
-    const comps = blueprint.components.filter(c => c.name !== 'Navbar' && c.name !== 'Footer');
-    const imports = comps.map(c => `import { ${c.name} } from "@/components/${this.toKebabCase(c.name)}";`).join('\n');
-    const jsxElements = comps.map(c => `      <${c.name} />`).join('\n');
+    const comps = blueprint.components.filter((c) => c.category !== 'navigation' && c.category !== 'footer');
+    const imports = comps
+      .map((c) => `import { ${c.name} } from "@/components/${this.getComponentFileBase(c)}";`)
+      .join('\n');
+    const jsxElements = comps.map((c) => `      <${c.name} />`).join('\n');
 
     const content = `import React from "react";
 ${imports}
@@ -281,37 +695,75 @@ ${jsxElements}
   );
 }
 `;
-    return { path: 'app/page.tsx', content, type: 'page' };
+    return { path: 'src/app/page.tsx', content, type: 'page' };
   }
 
   private static generateRoutePage(route: RouteBlueprint, blueprint: VibeBlueprint): GeneratedFile {
     const segment = route.path.replace(/^\//, '');
-    const path = `app/${segment}/page.tsx`;
-    const relevantComps = blueprint.components.filter(c =>
-      route.componentIds.includes(c.id) && c.name !== 'Navbar' && c.name !== 'Footer'
-    );
-    const imports = relevantComps.map(c => `import { ${c.name} } from "@/components/${this.toKebabCase(c.name)}";`).join('\n');
-    const elements = relevantComps.map(c => `      <${c.name} />`).join('\n');
+    const path = `src/app/${segment}/page.tsx`;
     const cleanTitle = decodeHtmlEntities(route.title).replace(/"/g, '\\"');
     const cleanDesc = decodeHtmlEntities(route.description).replace(/"/g, '\\"');
+    const routeSections = Array.isArray(route.sections) ? route.sections : [];
+    const isContact = segment.toLowerCase().includes('contact');
+
+    const contactFormBlock = isContact
+      ? `
+      <div className="max-w-2xl rounded-lg border border-border bg-card p-6 space-y-4">
+        <h2 className="text-xl font-semibold text-foreground">Send a Message</h2>
+        <form className="space-y-4">
+          <input type="text" required placeholder="Your name" className="w-full px-3.5 py-2.5 bg-background border border-border rounded-md text-sm text-foreground" />
+          <input type="email" required placeholder="you@company.com" className="w-full px-3.5 py-2.5 bg-background border border-border rounded-md text-sm text-foreground" />
+          <textarea required rows={4} placeholder="Tell us about your project..." className="w-full px-3.5 py-2.5 bg-background border border-border rounded-md text-sm text-foreground resize-none" />
+          <button type="submit" className="inline-flex items-center gap-2 rounded-md bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground hover:opacity-90">
+            Send Inquiry
+          </button>
+        </form>
+      </div>`
+      : '';
 
     const content = `import React from "react";
 import type { Metadata } from "next";
-${imports}
+import Link from "next/link";
 
 export const metadata: Metadata = {
   title: "${cleanTitle}",
   description: "${cleanDesc}",
 };
 
+const pageSections = ${JSON.stringify(routeSections, null, 2)};
+
 export default function ${this.toPascalCase(route.name)}Page() {
   return (
-    <div className="container mx-auto px-6 py-16 flex flex-col gap-10">
-      <div className="border-b border-zinc-800 pb-6 max-w-3xl">
-        <h1 className="text-3xl font-semibold tracking-tight text-white mb-2">${cleanTitle}</h1>
-        <p className="text-sm text-zinc-400">${cleanDesc}</p>
+    <div className="container mx-auto px-6 py-16 max-w-6xl space-y-12">
+      <div className="border-b border-border pb-8 max-w-3xl">
+        <div className="text-xs font-semibold uppercase tracking-wider text-primary mb-2">
+          <Link href="/" className="hover:underline">Home</Link> / ${decodeHtmlEntities(route.name)}
+        </div>
+        <h1 className="text-3xl md:text-5xl font-bold tracking-tight text-foreground mb-3">${cleanTitle}</h1>
+        <p className="text-sm md:text-base text-muted-foreground leading-relaxed">${cleanDesc}</p>
       </div>
-${elements}
+${contactFormBlock}
+      {pageSections.map((sec, idx) => (
+        <section key={idx} className="space-y-6 border-b border-border pb-12 last:border-b-0">
+          <div className="max-w-2xl">
+            <div className="text-xs font-semibold uppercase tracking-wider text-primary mb-1.5">{sec.eyebrow || "SECTION"}</div>
+            <h2 className="text-2xl font-bold text-foreground mb-2">{sec.heading}</h2>
+            {sec.body && <p className="text-sm text-muted-foreground leading-relaxed">{sec.body}</p>}
+          </div>
+          {Array.isArray(sec.items) && sec.items.length > 0 && (
+            <div className="grid md:grid-cols-3 gap-6">
+              {sec.items.map((item: any, i: number) => (
+                <div key={i} className="rounded-lg border border-border bg-card p-5 flex flex-col justify-between">
+                  <div>
+                    <h3 className="text-base font-semibold text-foreground mb-2">{item.title}</h3>
+                    <p className="text-sm text-muted-foreground leading-relaxed">{item.description}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ))}
     </div>
   );
 }
@@ -319,16 +771,133 @@ ${elements}
     return { path, content, type: 'page' };
   }
 
+  private static generateInteractiveHeroVisual(): GeneratedFile {
+    const content = `"use client";
+
+import React, { useEffect, useRef } from "react";
+
+export function InteractiveHeroVisual({ className = "" }: { className?: string }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let animId = 0;
+    let pointerX = 0;
+    let pointerY = 0;
+    let angle = 0;
+
+    const nodes = Array.from({ length: 36 }, (_, i) => {
+      const phi = Math.acos(1 - (2 * (i + 0.5)) / 36);
+      const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+      return {
+        x: Math.cos(theta) * Math.sin(phi),
+        y: Math.sin(theta) * Math.sin(phi),
+        z: Math.cos(phi),
+      };
+    });
+
+    const onMove = (e: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      pointerX = ((e.clientX - rect.left) / rect.width - 0.5) * 1.4;
+      pointerY = ((e.clientY - rect.top) / rect.height - 0.5) * 1.4;
+    };
+    canvas.addEventListener("mousemove", onMove);
+
+    const render = () => {
+      const w = (canvas.width = canvas.offsetWidth * (window.devicePixelRatio || 1));
+      const h = (canvas.height = canvas.offsetHeight * (window.devicePixelRatio || 1));
+      ctx.clearRect(0, 0, w, h);
+
+      const primary = getComputedStyle(document.documentElement).getPropertyValue("--primary").trim() || "#3b82f6";
+      angle += 0.006;
+      const rotY = angle + pointerX * 0.8;
+      const rotX = 0.35 + pointerY * 0.6;
+      const radius = Math.min(w, h) * 0.34;
+      const cx = w / 2;
+      const cy = h / 2;
+
+      const projected = nodes.map((n) => {
+        const x1 = n.x * Math.cos(rotY) - n.z * Math.sin(rotY);
+        const z1 = n.x * Math.sin(rotY) + n.z * Math.cos(rotY);
+        const y2 = n.y * Math.cos(rotX) - z1 * Math.sin(rotX);
+        const z2 = n.y * Math.sin(rotX) + z1 * Math.cos(rotX);
+        const scale = 2.2 / (2.8 - z2);
+        return { x: cx + x1 * radius * scale, y: cy + y2 * radius * scale, z: z2, scale };
+      });
+
+      ctx.strokeStyle = primary;
+      for (let i = 0; i < projected.length; i++) {
+        for (let j = i + 1; j < projected.length; j++) {
+          const dx = projected[i].x - projected[j].x;
+          const dy = projected[i].y - projected[j].y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < radius * 0.85) {
+            ctx.globalAlpha = Math.max(0.08, 0.35 * (1 - dist / (radius * 0.85)));
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(projected[i].x, projected[i].y);
+            ctx.lineTo(projected[j].x, projected[j].y);
+            ctx.stroke();
+          }
+        }
+      }
+
+      for (const p of projected) {
+        ctx.globalAlpha = Math.max(0.25, (p.z + 1.2) / 2.2);
+        ctx.fillStyle = primary;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 2.5 * p.scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      animId = requestAnimationFrame(render);
+    };
+
+    render();
+    return () => {
+      cancelAnimationFrame(animId);
+      canvas.removeEventListener("mousemove", onMove);
+    };
+  }, []);
+
+  return (
+    <div className={\`relative w-full h-72 rounded-lg border border-border bg-card overflow-hidden \${className}\`}>
+      <canvas ref={canvasRef} className="w-full h-full block cursor-grab" />
+      <div className="absolute bottom-3 left-3 text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded bg-background/80 border border-border text-primary">
+        Interactive 3D Mesh
+      </div>
+    </div>
+  );
+}
+`;
+    return {
+      path: 'src/components/InteractiveHeroVisual.tsx',
+      content,
+      type: 'component',
+      description: 'Interactive 3D neural-mesh canvas hero visual',
+    };
+  }
+
   private static generateComponentFile(comp: VibeComponent, theme: ThemeBlueprint, blueprint?: VibeBlueprint): GeneratedFile {
-    const fileName = `components/${this.toKebabCase(comp.name)}.tsx`;
+    const fileName = `src/components/${this.getComponentFileBase(comp)}.tsx`;
     const iconImports = comp.lucideIcons.length > 0
       ? `import { ${comp.lucideIcons.join(', ')} } from "lucide-react";\n`
       : '';
     const clientDirective = comp.isClientComponent ? '"use client";\n\n' : '';
+    const extraImports =
+      comp.category === 'hero'
+        ? 'import { InteractiveHeroVisual } from "@/components/InteractiveHeroVisual";\n'
+        : comp.category === 'navigation'
+        ? 'import Link from "next/link";\n'
+        : '';
     const body = this.renderComponentTemplate(comp, blueprint);
 
     const content = `${clientDirective}import React${comp.isClientComponent ? ', { useState }' : ''} from "react";
-${iconImports}
+${iconImports}${extraImports}
 export interface ${comp.name}Props {
   className?: string;
 }
@@ -341,15 +910,10 @@ ${body}
   }
 
   private static renderComponentTemplate(comp: VibeComponent, blueprint?: VibeBlueprint): string {
-    // Parse real content from rawSnippet if available
-    let snippet: Record<string, any> = {};
-    try {
-      if (comp.rawSnippet) snippet = JSON.parse(comp.rawSnippet);
-    } catch {}
-
+    const snippet = this.parseSnippet(comp);
     const brand = snippet.brand || (blueprint?.name ? decodeHtmlEntities(blueprint.name).split(/[—|,]/)[0].trim() : 'BRAND');
-    const heroTitle = snippet.heading || blueprint?.metadata?.title || `${brand} — Your Solution`;
-    const heroDesc = snippet.desc || snippet.body || blueprint?.metadata?.description || 'Your next-generation platform starts here.';
+    const heroTitle = snippet.heading || blueprint?.metadata?.title || `${brand} — Digital Platform`;
+    const heroDesc = snippet.desc || snippet.body || blueprint?.metadata?.description || '';
     const ctaText = snippet.ctaText || 'Get Started';
     const links: Array<{ text: string; href: string }> = snippet.links || [
       { text: 'Services', href: '#services' },
@@ -358,40 +922,41 @@ ${body}
     ];
     const footerText = snippet.footerText || '';
 
-    // Real component metrics from blueprint
-    const compCount = blueprint?.summaryStats?.totalComponents || 8;
-    const routeCount = blueprint?.summaryStats?.totalRoutes || 3;
-    const classesCount = blueprint?.summaryStats?.totalTailwindClasses || 120;
-    const apiCount = blueprint?.summaryStats?.totalEndpoints || 2;
-
     switch (comp.category) {
       case 'navigation':
         return `  const [isOpen, setIsOpen] = useState(false);
   const links = ${JSON.stringify(links)} as const;
+  const logoUrl = ${snippet.logoUrl ? JSON.stringify(snippet.logoUrl) : 'null'};
+  const logoSvg = ${snippet.logoSvg ? JSON.stringify(snippet.logoSvg) : 'null'};
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-border bg-background/95 backdrop-blur">
-      <div className="container mx-auto flex h-14 items-center justify-between px-6">
-        <a href="/" className="flex items-center gap-2 font-mono text-sm font-semibold text-foreground tracking-wider uppercase">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
+      <div className="container mx-auto flex h-16 items-center justify-between px-6">
+        <Link href="/" className="flex items-center gap-2.5 text-base font-bold text-foreground tracking-tight">
+          {logoUrl ? (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img src={logoUrl} alt="${brand}" className="h-7 w-auto object-contain" />
+          ) : logoSvg ? (
+            <span className="inline-flex items-center" dangerouslySetInnerHTML={{ __html: logoSvg }} />
+          ) : null}
           <span>${brand}</span>
-        </a>
+        </Link>
 
-        <nav className="hidden md:flex items-center gap-6 text-xs text-muted-foreground">
+        <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-muted-foreground">
           {links.map((link) => (
-            <a key={link.href} href={link.href} className="hover:text-primary transition-colors">
+            <Link key={link.href} href={link.href} className="hover:text-primary transition-colors">
               {link.text}
-            </a>
+            </Link>
           ))}
         </nav>
 
         <div className="hidden md:flex items-center gap-3">
-          <a
+          <Link
             href="/contact"
-            className="inline-flex items-center gap-2 rounded border border-primary bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity"
+            className="inline-flex items-center gap-2 rounded-md border border-primary bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90 transition-opacity"
           >
             ${ctaText}
-          </a>
+          </Link>
         </div>
 
         <button
@@ -399,12 +964,12 @@ ${body}
           className="md:hidden p-1.5 text-muted-foreground hover:text-foreground"
           aria-label="Toggle Navigation"
         >
-          {isOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          {isOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </button>
       </div>
 
       {isOpen && (
-        <div className="md:hidden border-b border-border bg-background px-6 py-4 space-y-2 text-xs">
+        <div className="md:hidden border-b border-border bg-background px-6 py-4 space-y-2 text-sm">
           {links.map((link) => (
             <a key={link.href} href={link.href} className="block text-foreground hover:text-primary py-1">
               {link.text}
@@ -415,61 +980,49 @@ ${body}
     </header>
   );`;
 
-      case 'hero':
-        return `  return (
-    <section className="relative py-24 md:py-32 border-b border-border bg-background">
-      <div className="container mx-auto px-6 max-w-5xl">
-        <div className="inline-flex items-center gap-2 rounded border border-border bg-card px-2.5 py-1 text-xs font-mono text-primary mb-6">
-          <Terminal className="h-3.5 w-3.5 text-primary" />
-          <span>Reverse-engineered by Vibe Swift • morluto/rea</span>
-        </div>
-
-        <h1 className="text-4xl md:text-6xl font-semibold tracking-tight text-foreground mb-6 leading-tight max-w-4xl">
-          ${heroTitle.replace(/`/g, '\\`')}
-        </h1>
-
-        <p className="text-base text-muted-foreground mb-8 max-w-2xl leading-relaxed">
-          ${heroDesc.replace(/`/g, '\\`').slice(0, 200)}
-        </p>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <a
-            href="/contact"
-            className="inline-flex items-center gap-2 rounded border border-primary bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity"
-          >
-            <span>${ctaText}</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </a>
-          <a
-            href="#features"
-            className="inline-flex items-center gap-2 rounded border border-border bg-card px-4 py-2 text-xs font-medium text-foreground hover:border-primary transition-colors"
-          >
-            Learn More
-          </a>
-        </div>
-      </div>
-    </section>
-  );`;
-
-      case 'metric': {
-        return `  const stats = [
-    { label: "Components Synthesized", value: "${compCount} Modules", note: "Extracted from target" },
-    { label: "Routes Mapped", value: "${routeCount} Routes", note: "App Router pages" },
-    { label: "Tailwind Classes", value: "${classesCount}+", note: "Utility classes" },
-    { label: "API Endpoints", value: "${apiCount} Handlers", note: "Network traces" },
-  ];
+      case 'hero': {
+        const heroImg = snippet.heroImage?.url ? JSON.stringify(snippet.heroImage.url) : 'null';
+        const heroAlt = snippet.heroImage?.alt ? JSON.stringify(snippet.heroImage.alt) : JSON.stringify(brand);
+        return `  const heroImageUrl = ${heroImg};
 
   return (
-    <section className="py-12 border-b border-border bg-card/60">
-      <div className="container mx-auto px-6">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
-          {stats.map((stat, i) => (
-            <div key={i} className="border-l border-border pl-4">
-              <div className="text-2xl font-semibold text-primary tracking-tight font-mono">{stat.value}</div>
-              <div className="text-xs text-foreground mt-1">{stat.label}</div>
-              <div className="text-[10px] text-muted-foreground font-mono mt-0.5">{stat.note}</div>
+    <section className={\`relative py-20 md:py-28 border-b border-border bg-background \${className}\`}>
+      <div className="container mx-auto px-6 max-w-6xl grid md:grid-cols-12 gap-10 items-center">
+        <div className="md:col-span-7">
+          <h1 className="text-4xl md:text-6xl font-bold tracking-tight text-foreground mb-6 leading-tight">
+            ${heroTitle.replace(/`/g, '\\`')}
+          </h1>
+
+          <p className="text-base md:text-lg text-muted-foreground mb-8 max-w-2xl leading-relaxed">
+            ${heroDesc.replace(/`/g, '\\`').slice(0, 240)}
+          </p>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <a
+              href="/contact"
+              className="inline-flex items-center gap-2 rounded-md border border-primary bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground hover:opacity-90 transition-opacity"
+            >
+              <span>${ctaText}</span>
+              <ArrowRight className="h-4 w-4" />
+            </a>
+            <a
+              href="#features"
+              className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-5 py-2.5 text-sm font-medium text-foreground hover:border-primary transition-colors"
+            >
+              Learn More
+            </a>
+          </div>
+        </div>
+
+        <div className="md:col-span-5">
+          {heroImageUrl ? (
+            <div className="rounded-lg border border-border bg-card overflow-hidden shadow-lg">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={heroImageUrl} alt={${heroAlt}} className="w-full h-72 object-cover" />
             </div>
-          ))}
+          ) : (
+            <InteractiveHeroVisual />
+          )}
         </div>
       </div>
     </section>
@@ -481,47 +1034,71 @@ ${body}
         const rawBody = snippet.body || '';
         const extractedItems = Array.isArray(snippet.items) && snippet.items.length > 0
           ? snippet.items.slice(0, 6).map((it: any) => ({
-              title: String(it.title || 'Module').slice(0, 80),
-              description: String(it.description || '').slice(0, 160),
+              title: String(it.title || 'Module').slice(0, 90),
+              description: String(it.description || '').slice(0, 180),
+              image: it.image || null,
+              linkText: it.linkText || null,
+              linkHref: it.linkHref || null,
             }))
-          : blueprint?.components
-              ?.filter(c => !['navigation', 'hero', 'footer', 'metric'].includes(c.category))
-              ?.slice(0, 3)
-              ?.map(c => ({ title: c.name.replace(/([A-Z])/g, ' $1').trim(), description: c.description.slice(0, 100) }))
-          || [
-            { title: 'Core Feature', description: 'Primary capability synthesized from target architecture.' },
-            { title: 'Integration Layer', description: 'Seamless connectivity across your existing stack.' },
-            { title: 'Automation Pipeline', description: 'End-to-end workflow automation with zero config.' },
-          ];
+          : [];
+        const sectionImg = Array.isArray(snippet.images) && snippet.images[0]?.url
+          ? JSON.stringify(snippet.images[0].url)
+          : 'null';
 
-        return `  const features = ${JSON.stringify(extractedItems)};
+        return `  const items = ${JSON.stringify(extractedItems)};
+  const sectionImage = ${sectionImg};
 
   return (
-    <section id="features" className="py-20 border-b border-border container mx-auto px-6">
-      <div className="max-w-2xl mb-12">
-        <div className="text-[10px] font-mono uppercase tracking-widest text-primary mb-2">${String(snippet.eyebrow || 'CAPABILITIES')}</div>
-        <h2 className="text-2xl font-semibold text-foreground tracking-tight mb-2">
-          ${rawHeading.replace(/`/g, '\\`').slice(0, 80)}
-        </h2>
-        <p className="text-xs text-muted-foreground">
-          ${(rawBody || 'Synthesized architecture modules extracted from the target website.').replace(/`/g, '\\`').slice(0, 200)}
-        </p>
-      </div>
-
-      <div className="grid md:grid-cols-3 gap-6">
-        {features.map((f, i) => (
-          <div key={i} className="rounded border border-border bg-card p-6 flex flex-col">
-            <div className="text-xs font-mono text-primary mb-3">0{i + 1}</div>
-            <h3 className="text-sm font-semibold text-foreground mb-2">{f.title}</h3>
-            <p className="text-xs text-muted-foreground leading-relaxed">{f.description}</p>
+    <section className={\`py-20 border-b border-border \${className}\`}>
+      <div className="container mx-auto px-6 max-w-6xl">
+        <div className={sectionImage && items.length === 0 ? "grid md:grid-cols-12 gap-10 items-center" : "max-w-2xl mb-12"}>
+          <div className={sectionImage && items.length === 0 ? "md:col-span-7" : ""}>
+            <div className="text-xs font-semibold uppercase tracking-wider text-primary mb-2">${String(snippet.eyebrow || comp.category).replace(/`/g, '')}</div>
+            <h2 className="text-2xl md:text-4xl font-bold text-foreground tracking-tight mb-3">
+              ${rawHeading.replace(/`/g, '\\`').slice(0, 100)}
+            </h2>
+            <p className="text-sm md:text-base text-muted-foreground leading-relaxed">
+              ${(rawBody || comp.description).replace(/`/g, '\\`').slice(0, 240)}
+            </p>
           </div>
-        ))}
+          {sectionImage && items.length === 0 && (
+            <div className="md:col-span-5 rounded-lg border border-border bg-card overflow-hidden">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={sectionImage} alt="${rawHeading.replace(/"/g, '')}" className="w-full h-60 object-cover" />
+            </div>
+          )}
+        </div>
+
+        {items.length > 0 && (
+          <div className="grid md:grid-cols-3 gap-6">
+            {items.map((item, i) => (
+              <div key={i} className="rounded-lg border border-border bg-card overflow-hidden flex flex-col justify-between">
+                {item.image && (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img src={item.image} alt={item.title} className="w-full h-44 object-cover border-b border-border" />
+                )}
+                <div className="p-6 flex-1 flex flex-col justify-between">
+                  <div>
+                    <h3 className="text-base font-semibold text-foreground mb-2">{item.title}</h3>
+                    <p className="text-sm text-muted-foreground leading-relaxed">{item.description}</p>
+                  </div>
+                  {item.linkText && (
+                    <a href={item.linkHref || "#"} className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline">
+                      <span>{item.linkText}</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </section>
   );`;
       }
 
-      case 'card': // Pricing
+      case 'card':
         return `  const tiers = [
     { name: "Starter", price: "$29", desc: "For getting started quickly.", feats: ["Core features", "5 projects", "Email support"] },
     { name: "Pro", price: "$89", popular: true, desc: "For growing teams.", feats: ["All Starter features", "Unlimited projects", "Priority support", "Advanced analytics"] },
@@ -529,24 +1106,24 @@ ${body}
   ];
 
   return (
-    <section id="pricing" className="py-20 border-b border-border container mx-auto px-6">
+    <section id="pricing" className="py-20 border-b border-border container mx-auto px-6 max-w-6xl">
       <div className="max-w-2xl mb-12">
-        <h2 className="text-2xl font-semibold text-foreground tracking-tight mb-2">Plans & Pricing</h2>
-        <p className="text-xs text-muted-foreground">Simple, transparent pricing for every scale.</p>
+        <h2 className="text-3xl font-bold text-foreground tracking-tight mb-2">Plans & Pricing</h2>
+        <p className="text-sm text-muted-foreground">Simple, transparent pricing for every scale.</p>
       </div>
       <div className="grid md:grid-cols-3 gap-6">
         {tiers.map((tier, i) => (
           <div
             key={i}
-            className={\`rounded border p-6 flex flex-col justify-between \${tier.popular ? "border-primary bg-card" : "border-border bg-card/50"}\`}
+            className={\`rounded-lg border p-6 flex flex-col justify-between \${tier.popular ? "border-primary bg-card" : "border-border bg-card/50"}\`}
           >
             <div>
               <div className="flex items-center justify-between mb-2">
-                <h3 className="text-sm font-semibold text-foreground">{tier.name}</h3>
-                {tier.popular && <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded border border-primary/40 bg-primary/10 text-primary">Popular</span>}
+                <h3 className="text-base font-semibold text-foreground">{tier.name}</h3>
+                {tier.popular && <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded bg-primary/15 text-primary">Popular</span>}
               </div>
               <p className="text-xs text-muted-foreground mb-4">{tier.desc}</p>
-              <div className="text-3xl font-semibold text-foreground font-mono mb-6">{tier.price} <span className="text-xs font-normal text-muted-foreground">/mo</span></div>
+              <div className="text-3xl font-bold text-foreground mb-6">{tier.price} <span className="text-xs font-normal text-muted-foreground">/mo</span></div>
               <ul className="space-y-2.5 mb-8 text-xs text-foreground">
                 {tier.feats.map((feat, fi) => (
                   <li key={fi} className="flex items-center gap-2">
@@ -556,7 +1133,7 @@ ${body}
                 ))}
               </ul>
             </div>
-            <button className={\`w-full py-2 rounded text-xs font-medium transition-colors \${tier.popular ? "bg-primary text-primary-foreground hover:opacity-90" : "border border-border text-foreground hover:border-primary bg-card"}\`}>
+            <button className={\`w-full py-2.5 rounded-md text-xs font-semibold transition-opacity \${tier.popular ? "bg-primary text-primary-foreground hover:opacity-90" : "border border-border text-foreground hover:border-primary bg-card"}\`}>
               Get Started
             </button>
           </div>
@@ -567,22 +1144,20 @@ ${body}
 
       case 'cta': {
         const ctaHeading = snippet.heading || `Start with ${brand} Today`;
-        const ctaBody = snippet.body || 'Ready to get started? Join thousands of satisfied customers.';
+        const ctaBody = snippet.body || 'Ready to get started? Connect with our team.';
         return `  return (
-    <section className="py-20 border-b border-border bg-background">
+    <section className="py-20 border-b border-border bg-card/40">
       <div className="container mx-auto px-6 max-w-3xl text-center">
-        <h2 className="text-2xl font-semibold text-foreground mb-3">
-          ${ctaHeading.replace(/`/g, '\\`').slice(0, 80)}
+        <h2 className="text-3xl font-bold text-foreground mb-3">
+          ${ctaHeading.replace(/`/g, '\\`').slice(0, 90)}
         </h2>
-        <p className="text-xs text-muted-foreground mb-6 leading-relaxed">
-          ${ctaBody.replace(/`/g, '\\`').slice(0, 160)}
+        <p className="text-sm text-muted-foreground mb-8 leading-relaxed">
+          ${ctaBody.replace(/`/g, '\\`').slice(0, 180)}
         </p>
-        <div className="flex flex-wrap items-center justify-center gap-3">
-          <a href="/contact" className="inline-flex items-center gap-2 rounded border border-primary bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity">
-            <span>${ctaText}</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </a>
-        </div>
+        <a href="/contact" className="inline-flex items-center gap-2 rounded-md border border-primary bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground hover:opacity-90 transition-opacity">
+          <span>${ctaText}</span>
+          <ArrowRight className="h-4 w-4" />
+        </a>
       </div>
     </section>
   );`;
@@ -590,57 +1165,46 @@ ${body}
 
       case 'footer': {
         const fLinks = Array.isArray(snippet.footerLinks) && snippet.footerLinks.length > 0
-          ? snippet.footerLinks.slice(0, 6)
+          ? snippet.footerLinks.slice(0, 8)
           : [{ text: 'Home', href: '/' }, { text: 'Contact', href: '/contact' }];
         return `  const footerLinks = ${JSON.stringify(fLinks)};
   return (
-    <footer className="border-t border-border bg-background py-10 text-xs text-muted-foreground">
-      <div className="container mx-auto px-6 flex flex-col sm:flex-row items-center justify-between gap-4 font-mono">
-        <div className="flex items-center gap-2 text-foreground">
-          <span className="font-semibold">${brand}</span>
-        </div>
-        <p className="text-muted-foreground">${footerText ? footerText.slice(0, 80).replace(/`/g, '\\`') : `${brand} — Powered by Vibe Swift • morluto/rea`}</p>
-        <div className="flex flex-wrap items-center gap-4 text-muted-foreground">
+    <footer className="border-t border-border bg-background py-12 text-xs text-muted-foreground">
+      <div className="container mx-auto px-6 max-w-6xl flex flex-col sm:flex-row items-center justify-between gap-6">
+        <span className="font-bold text-sm text-foreground">${brand}</span>
+        <div className="flex flex-wrap items-center gap-5">
           {footerLinks.map((l: { text: string; href: string }, idx: number) => (
             <a key={idx} href={l.href} className="hover:text-primary transition-colors">
               {l.text}
             </a>
           ))}
         </div>
+        <p className="text-muted-foreground">${footerText ? footerText.slice(0, 90).replace(/`/g, '\\`') : `${brand} — All rights reserved`}</p>
       </div>
     </footer>
   );`;
       }
 
-      case 'form': // Contact section
+      case 'form':
         return `  const [submitted, setSubmitted] = useState(false);
 
   return (
     <section id="contact" className="py-20 border-b border-border container mx-auto px-6 max-w-2xl">
-      <div className="mb-10">
-        <h2 className="text-2xl font-semibold text-foreground tracking-tight mb-2">${snippet.heading || 'Contact Us'}</h2>
-        <p className="text-xs text-muted-foreground">${(snippet.body || 'Get in touch with our team.').slice(0, 120)}</p>
+      <div className="mb-8">
+        <h2 className="text-2xl font-bold text-foreground tracking-tight mb-2">${snippet.heading || 'Contact Us'}</h2>
+        <p className="text-sm text-muted-foreground">${(snippet.body || 'Get in touch with our team.').slice(0, 140)}</p>
       </div>
       {submitted ? (
-        <div className="rounded border border-primary/50 bg-card p-8 text-center">
+        <div className="rounded-lg border border-primary/50 bg-card p-8 text-center">
           <p className="text-sm text-foreground font-semibold mb-1">Message sent!</p>
-          <p className="text-xs text-muted-foreground">We'll get back to you shortly.</p>
+          <p className="text-xs text-muted-foreground">We&apos;ll get back to you shortly.</p>
         </div>
       ) : (
         <form onSubmit={(e) => { e.preventDefault(); setSubmitted(true); }} className="space-y-4">
-          <div>
-            <label className="block text-xs text-muted-foreground mb-1.5">Name</label>
-            <input type="text" required placeholder="Your name" className="w-full px-3 py-2 bg-background border border-border rounded text-xs text-foreground placeholder-muted-foreground focus:outline-none focus:border-primary transition-colors" />
-          </div>
-          <div>
-            <label className="block text-xs text-muted-foreground mb-1.5">Email</label>
-            <input type="email" required placeholder="you@example.com" className="w-full px-3 py-2 bg-background border border-border rounded text-xs text-foreground placeholder-muted-foreground focus:outline-none focus:border-primary transition-colors" />
-          </div>
-          <div>
-            <label className="block text-xs text-muted-foreground mb-1.5">Message</label>
-            <textarea required rows={4} placeholder="Your message..." className="w-full px-3 py-2 bg-background border border-border rounded text-xs text-foreground placeholder-muted-foreground focus:outline-none focus:border-primary transition-colors resize-none" />
-          </div>
-          <button type="submit" className="inline-flex items-center gap-2 rounded border border-primary bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity">
+          <input type="text" required placeholder="Your name" className="w-full px-3.5 py-2.5 bg-background border border-border rounded-md text-sm text-foreground focus:outline-none focus:border-primary" />
+          <input type="email" required placeholder="you@example.com" className="w-full px-3.5 py-2.5 bg-background border border-border rounded-md text-sm text-foreground focus:outline-none focus:border-primary" />
+          <textarea required rows={4} placeholder="Your message..." className="w-full px-3.5 py-2.5 bg-background border border-border rounded-md text-sm text-foreground focus:outline-none focus:border-primary resize-none" />
+          <button type="submit" className="inline-flex items-center gap-2 rounded-md border border-primary bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground hover:opacity-90">
             Send Message
           </button>
         </form>
@@ -650,10 +1214,10 @@ ${body}
 
       default:
         return `  return (
-    <section className={\`py-10 container mx-auto px-6 \${className}\`}>
-      <div className="rounded border border-border bg-card p-5">
-        <h3 className="text-sm font-semibold text-foreground mb-1 font-mono">${comp.name}</h3>
-        <p className="text-xs text-muted-foreground">${comp.description.replace(/`/g, '\\`').slice(0, 120)}</p>
+    <section className={\`py-14 border-b border-border container mx-auto px-6 max-w-6xl \${className}\`}>
+      <div className="rounded-lg border border-border bg-card p-6">
+        <h3 className="text-lg font-semibold text-foreground mb-2">${snippet.heading || comp.name}</h3>
+        <p className="text-sm text-muted-foreground">${(snippet.body || comp.description).replace(/`/g, '\\`').slice(0, 180)}</p>
       </div>
     </section>
   );`;
@@ -662,7 +1226,7 @@ ${body}
 
   private static generateApiRoute(ep: APIEndpointBlueprint): GeneratedFile {
     const cleanPath = ep.path.replace(/^\/api\//, '').replace(/[^a-zA-Z0-9_/]/g, '');
-    const filePath = `app/api/${cleanPath}/route.ts`;
+    const filePath = `src/app/api/${cleanPath}/route.ts`;
     const content = `import { NextResponse } from "next/server";
 
 export async function ${ep.method}() {
@@ -674,7 +1238,6 @@ export async function ${ep.method}() {
   }
 
   private static generateReadme(blueprint: VibeBlueprint, projectName: string): string {
-    const cleanTitle = decodeHtmlEntities(blueprint.metadata.title);
     const cleanSource = decodeHtmlEntities(blueprint.sourceTarget);
     return `# ${projectName}
 
@@ -685,7 +1248,6 @@ export async function ${ep.method}() {
 - **Detected Frameworks**: ${blueprint.frameworksDetected.join(', ')}
 - **Generated Components**: ${blueprint.components.length}
 - **Synthesized Routes**: ${blueprint.routes.length}
-- **Theme**: The Swifters Studio Black & Grey Theme
 
 ## Getting Started
 
@@ -694,18 +1256,10 @@ npm install && npm run dev
 \`\`\`
 
 Open [http://localhost:3000](http://localhost:3000)
-
-## Components
-
-${blueprint.components.map(c => `- \`${c.name}\` (${c.category}): ${decodeHtmlEntities(c.description)}`).join('\n')}
 `;
   }
 
-  private static toKebabCase(str: string): string {
-    return str.replace(/([a-z])([A-Z])/g, '$1-$2').replace(/[\s_]+/g, '-').toLowerCase();
-  }
-
   private static toPascalCase(str: string): string {
-    return str.replace(/(?:^\w|[A-Z]|\b\w)/g, l => l.toUpperCase()).replace(/[\s-_]+/g, '');
+    return str.replace(/(?:^\w|[A-Z]|\b\w)/g, (l) => l.toUpperCase()).replace(/[\s-_]+/g, '');
   }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import type { GeneratedProject, GeneratedFile } from '@vibe-swift/core';
 import { Copy, Check, FileCode, Folder, Download, Terminal } from 'lucide-react';
 
@@ -10,9 +10,16 @@ interface CodeViewerProps {
 
 export function CodeViewer({ project }: CodeViewerProps) {
   const [selectedFile, setSelectedFile] = useState<GeneratedFile>(
-    project.files.find((f) => f.path === 'app/page.tsx') || project.files[0]
+    project.files.find((f) => f.path === 'src/app/page.tsx' || f.path === 'app/page.tsx') || project.files[0]
   );
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setSelectedFile((prev) => {
+      const samePath = prev ? project.files.find((f) => f.path === prev.path) : undefined;
+      return samePath || project.files.find((f) => f.path === 'src/app/page.tsx' || f.path === 'app/page.tsx') || project.files[0];
+    });
+  }, [project]);
 
   const handleCopy = () => {
     if (selectedFile) {
@@ -37,10 +44,19 @@ export function CodeViewer({ project }: CodeViewerProps) {
 
   // Group files by directory
   const categorizedFiles = {
-    'Next.js App Router': project.files.filter((f) => f.path.startsWith('app/')),
-    'Reconstructed Components': project.files.filter((f) => f.path.startsWith('components/')),
-    'Configuration & Styles': project.files.filter(
-      (f) => !f.path.startsWith('app/') && !f.path.startsWith('components/')
+    'App Router (src/app)': project.files.filter((f) => f.path.startsWith('src/app/') || f.path.startsWith('app/')),
+    'Components (src/components)': project.files.filter((f) => f.path.startsWith('src/components/') || f.path.startsWith('components/')),
+    'Data & Blueprints (src/data)': project.files.filter((f) => f.path.startsWith('src/data/') || f.path.startsWith('data/')),
+    'Styles & Motion (src/styles)': project.files.filter((f) => f.path.startsWith('src/styles/')),
+    'Configuration & Root': project.files.filter(
+      (f) =>
+        !f.path.startsWith('src/app/') &&
+        !f.path.startsWith('app/') &&
+        !f.path.startsWith('src/components/') &&
+        !f.path.startsWith('components/') &&
+        !f.path.startsWith('src/data/') &&
+        !f.path.startsWith('data/') &&
+        !f.path.startsWith('src/styles/')
     ),
   };
 

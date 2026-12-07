@@ -43,14 +43,16 @@ test('VibeEngine: generates Next.js App Router and Tailwind code', () => {
   
   // Verify vital Next.js files exist
   const paths = project.files.map((f) => f.path);
-  assert.ok(paths.includes('app/layout.tsx'), 'Should contain app/layout.tsx');
-  assert.ok(paths.includes('app/page.tsx'), 'Should contain app/page.tsx');
+  assert.ok(paths.includes('src/app/layout.tsx'), 'Should contain src/app/layout.tsx');
+  assert.ok(paths.includes('src/app/page.tsx'), 'Should contain src/app/page.tsx');
+  assert.ok(paths.includes('src/data/site-content.ts'), 'Should contain src/data/site-content.ts');
+  assert.ok(paths.includes('next.config.mjs'), 'Should contain next.config.mjs');
   assert.ok(paths.includes('tailwind.config.ts'), 'Should contain tailwind.config.ts');
   assert.ok(paths.includes('package.json'), 'Should contain package.json');
   assert.ok(paths.includes('README.md'), 'Should contain README.md');
 
   // Verify component file content has Tailwind and TS
-  const heroFile = project.files.find((f) => f.path.includes('hero'));
+  const heroFile = project.files.find((f) => f.path.toLowerCase().includes('hero'));
   assert.ok(heroFile, 'Should find hero component');
   assert.ok(heroFile.content.includes('className'), 'Should have className prop');
 });
