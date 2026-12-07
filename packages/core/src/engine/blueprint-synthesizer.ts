@@ -6,6 +6,7 @@ import {
   APIEndpointBlueprint,
   ThemeBlueprint,
   ComponentCategory,
+  MotionProfile,
 } from '../types/blueprint.js';
 import { CssToTailwind } from './css-to-tailwind.js';
 import { decodeHtmlEntities } from '../utils/html-decoder.js';
@@ -30,6 +31,20 @@ export class BlueprintSynthesizer {
     const components = this.synthesizeComponents(evidence, pageContent);
     const routes = this.synthesizeRoutes(evidence, components, pageContent);
     const apiEndpoints = this.synthesizeApiEndpoints(evidence);
+    const motionProfile: MotionProfile = evidence.motionProfile || pageContent?.motionProfile || {
+      has3D: false,
+      hasAnimations: false,
+      foundOnTarget: false,
+      foundOnCrawledPages: false,
+      signals: [],
+      detectedCues: [],
+      detectedLibraries: [],
+      detectedApis: [],
+      inferredSceneType: 'none',
+      inferredSceneStructure: [],
+      inferredAnimationStructure: [],
+      pagesScanned: [],
+    };
 
     let totalClasses = 0;
     for (const c of components) totalClasses += c.tailwindClasses.length;
@@ -52,13 +67,7 @@ export class BlueprintSynthesizer {
         totalEndpoints: apiEndpoints.length,
         totalTailwindClasses: totalClasses,
       },
-      motionProfile: pageContent?.motionProfile || {
-        has3D: false,
-        hasAnimations: true,
-        signals: ['CSS Transitions'],
-        inferredSceneType: 'ambient-motion',
-        detectedLibraries: [],
-      },
+      motionProfile,
     };
   }
 
@@ -241,7 +250,7 @@ export class BlueprintSynthesizer {
       tailwindClasses: ['relative', 'py-24', 'md:py-32', 'border-b', 'border-zinc-800', 'bg-zinc-950'],
       lucideIcons: ['ArrowRight', 'Terminal'],
       isClientComponent: false,
-      rawSnippet: JSON.stringify({ heading, desc, ctaText, secondaryCta, heroImage, hasInteractive3D: hasInteractive3D ?? true, motionCues: motionCues ?? [] }),
+      rawSnippet: JSON.stringify({ heading, desc, ctaText, secondaryCta, heroImage, hasInteractive3D: hasInteractive3D ?? false, motionCues: motionCues ?? [] }),
     };
   }
 

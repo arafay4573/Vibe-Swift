@@ -1,4 +1,10 @@
 import { decodeHtmlEntities } from './html-decoder.js';
+import type {
+  MotionCueSource,
+  MotionDetectionCue,
+  MotionProfile,
+  MotionSceneType,
+} from '../types/blueprint.js';
 
 export interface ExtractedCardItem {
   title: string;
@@ -54,14 +60,7 @@ export interface SubPageContent {
   description: string;
   sections: ExtractedSection[];
   ctaText: string;
-}
-
-export interface MotionProfile {
-  has3D: boolean;
-  hasAnimations: boolean;
-  signals: string[];
-  inferredSceneType: 'webgl-mesh' | 'spline-embed' | 'css-3d-cards' | 'ambient-motion';
-  detectedLibraries: string[];
+  motionProfile: MotionProfile;
 }
 
 export interface PageContent {
@@ -91,6 +90,21 @@ export interface PageContent {
   motionCues?: string[];
   motionProfile?: MotionProfile;
   subPages?: Record<string, SubPageContent>;
+}
+
+interface MotionSource {
+  kind: MotionCueSource;
+  text: string;
+}
+
+interface MotionRule {
+  pattern: RegExp;
+  label: string;
+  kind: MotionDetectionCue['kind'];
+  library?: string;
+  apis?: string[];
+  sceneStructure?: string;
+  animationStructure?: string;
 }
 
 function cleanText(raw: string): string {
@@ -449,6 +463,282 @@ function extractHeadingChunks(bodyHtml: string): Array<{ attrs: string; inner: s
   return chunks;
 }
 
+function collectMotionSources(rawHtml: string): MotionSource[] {
+  const sources: MotionSource[] = [];
+  const scriptTags = Array.from(rawHtml.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>|<script\b([^>]*)\/?>/gi));
+  const styleTags = Array.from(rawHtml.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi));
+  const stylesheetUrls: string[] = [];
+  const scriptUrls: string[] = [];
+  const assetUrls: string[] = [];
+
+  for (const match of scriptTags) {
+    const attributes = match[1] || match[3] || '';
+    const src = attributes.match(/\bsrc\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (src) scriptUrls.push(src);
+    if (match[2]) sources.push({ kind: 'script', text: match[2] });
+  }
+
+  for (const match of Array.from(rawHtml.matchAll(/<link\b[^>]*>/gi))) {
+    const tag = match[0];
+    const href = tag.match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (!href) continue;
+    if (/\brel\s*=\s*["'][^"']*stylesheet[^"']*["']/i.test(tag)) stylesheetUrls.push(href);
+    else if (/\.(?:js|mjs|cjs)(?:[?#]|$)/i.test(href)) scriptUrls.push(href);
+    else assetUrls.push(href);
+  }
+
+  for (const match of styleTags) {
+    if (match[1]) sources.push({ kind: 'stylesheet', text: match[1] });
+  }
+
+  const inlineStyles = Array.from(rawHtml.matchAll(/\bstyle\s*=\s*["']([^"']*)["']/gi), (match) => match[1]);
+  if (inlineStyles.length > 0) sources.push({ kind: 'inline-style', text: inlineStyles.join('\n') });
+  if (stylesheetUrls.length > 0) sources.push({ kind: 'stylesheet', text: stylesheetUrls.join('\n') });
+  if (scriptUrls.length > 0) sources.push({ kind: 'script', text: scriptUrls.join('\n') });
+
+  const assetReferences = Array.from(
+    rawHtml.matchAll(/\b(?:src|href|data-src|data-spline-url|poster)\s*=\s*["']([^"']+)["']/gi),
+    (match) => match[1]
+  );
+  if (assetReferences.length > 0 || assetUrls.length > 0) {
+    sources.push({ kind: 'asset', text: [...assetReferences, ...assetUrls].join('\n') });
+  }
+
+  const htmlMarkers = Array.from(rawHtml.matchAll(/<[^>]+>/g), (match) => match[0]);
+  if (htmlMarkers.length > 0) sources.push({ kind: 'html', text: htmlMarkers.join('\n') });
+
+  return sources;
+}
+
+function extractMotionProfile(rawHtml: string, pageUrl: string): MotionProfile {
+  const cues: MotionDetectionCue[] = [];
+  const detectedLibraries = new Set<string>();
+  const detectedApis = new Set<string>();
+  const sceneStructure = new Set<string>();
+  const animationStructure = new Set<string>();
+
+  const rules: MotionRule[] = [
+    {
+      pattern: /(?:\bTHREE\.(?:Scene|WebGLRenderer|Mesh|PerspectiveCamera)|(?:from|import|require)\s*["']three["']|three(?:\.min|\.module)?\.js)/i,
+      label: 'Three.js',
+      kind: '3d',
+      library: 'three',
+      apis: ['THREE.Scene', 'THREE.WebGLRenderer', 'THREE.Mesh'],
+      sceneStructure: 'Three.js scene, camera, renderer, and mesh graph',
+    },
+    {
+      pattern: /@react-three\/(?:fiber|drei)|\buseFrame\b/i,
+      label: 'React Three Fiber',
+      kind: '3d',
+      library: '@react-three/fiber',
+      apis: ['Canvas', 'useFrame'],
+      sceneStructure: 'React Three Fiber canvas and declarative scene graph',
+    },
+    {
+      pattern: /@splinetool|spline(?:\.design|code|viewer)|<spline-viewer\b|data-spline/i,
+      label: 'Spline 3D',
+      kind: '3d',
+      library: '@splinetool/react-spline',
+      apis: ['Spline'],
+      sceneStructure: 'Embedded Spline scene',
+    },
+    {
+      pattern: /@babylonjs|BABYLON\.(?:Engine|Scene|Mesh|WebGPUEngine)/i,
+      label: 'Babylon.js',
+      kind: '3d',
+      library: '@babylonjs/core',
+      apis: ['BABYLON.Engine', 'BABYLON.Scene'],
+      sceneStructure: 'Babylon.js engine, scene, and mesh graph',
+    },
+    {
+      pattern: /getContext\s*\(\s*["'](?:webgl2?|experimental-webgl)["']|WebGL(?:2)?RenderingContext/i,
+      label: 'WebGL API',
+      kind: '3d',
+      apis: ['WebGLRenderingContext'],
+      sceneStructure: 'WebGL rendering context',
+    },
+    {
+      pattern: /navigator\.gpu|GPUCanvasContext|WebGPU/i,
+      label: 'WebGPU API',
+      kind: '3d',
+      apis: ['WebGPU'],
+      sceneStructure: 'WebGPU rendering context',
+    },
+    {
+      pattern: /<model-viewer\b|\.gltf?(?:[?#"' ]|$)|\.glb(?:[?#"' ]|$)|\.usdz(?:[?#"' ]|$)/i,
+      label: '3D model asset',
+      kind: '3d',
+      apis: ['model-viewer'],
+      sceneStructure: '3D model asset or model-viewer element',
+    },
+    {
+      pattern: /perspective\s*[:(]|transform-style\s*:\s*preserve-3d|rotate[XY]\s*\(|translateZ\s*\(/i,
+      label: 'CSS 3D transforms',
+      kind: '3d',
+      apis: ['CSS perspective', 'transform-style: preserve-3d'],
+      sceneStructure: 'CSS perspective and 3D-transformed elements',
+    },
+    {
+      pattern: /(?:@(?:-webkit-)?keyframes|animation(?:-name|-duration|-timing-function)?\s*:|\banimate__[\w-]+)/i,
+      label: 'CSS keyframes',
+      kind: 'animation',
+      apis: ['CSS @keyframes', 'CSS animation'],
+      animationStructure: 'CSS keyframe-driven animation',
+    },
+    {
+      pattern: /(?:transition(?:-property|-duration|-timing-function)?\s*:|\btransition-(?:all|colors|opacity|transform|[0-9]+)\b|\banimate-[\w-]+)/i,
+      label: 'CSS transitions',
+      kind: 'animation',
+      apis: ['CSS transition'],
+      animationStructure: 'CSS transition-based interaction',
+    },
+    {
+      pattern: /framer-motion|motion\/react|<motion\.|data-framer/i,
+      label: 'Framer Motion',
+      kind: 'animation',
+      library: 'framer-motion',
+      apis: ['motion components', 'useAnimation'],
+      animationStructure: 'Declarative component motion',
+    },
+    {
+      pattern: /\bgsap\b|ScrollTrigger/i,
+      label: 'GSAP',
+      kind: 'animation',
+      library: 'gsap',
+      apis: ['gsap', 'ScrollTrigger'],
+      animationStructure: 'Timeline-based JavaScript animation',
+    },
+    {
+      pattern: /\blottie(?:-web)?\b|lottie-player/i,
+      label: 'Lottie',
+      kind: 'animation',
+      library: 'lottie-web',
+      apis: ['lottie.loadAnimation'],
+      animationStructure: 'JSON/vector animation playback',
+    },
+    {
+      pattern: /\b(?:lenis|locomotive-scroll|data-aos|data-w-id|w-mod-ix|scroll-timeline|view-timeline)\b|IntersectionObserver/i,
+      label: 'Scroll motion',
+      kind: 'animation',
+      library: 'scroll-triggered motion',
+      apis: ['IntersectionObserver', 'CSS scroll/view timeline'],
+      animationStructure: 'Scroll-triggered or scroll-linked animation',
+    },
+    {
+      pattern: /\brequestAnimationFrame\s*\(/i,
+      label: 'Frame-loop animation',
+      kind: 'animation',
+      apis: ['requestAnimationFrame'],
+      animationStructure: 'JavaScript requestAnimationFrame loop',
+    },
+    {
+      pattern: /<animate(?:Transform|Motion)?\b/i,
+      label: 'SVG animation',
+      kind: 'animation',
+      apis: ['SVG animate', 'SVG animateTransform'],
+      animationStructure: 'Inline SVG animation',
+    },
+  ];
+
+  for (const source of collectMotionSources(rawHtml)) {
+    for (const rule of rules) {
+      const match = rule.pattern.exec(source.text);
+      if (!match) continue;
+      cues.push({
+        label: rule.label,
+        kind: rule.kind,
+        source: source.kind,
+        evidence: match[0].slice(0, 100),
+        pageUrl,
+      });
+      if (rule.library) detectedLibraries.add(rule.library);
+      rule.apis?.forEach((api) => detectedApis.add(api));
+      if (rule.sceneStructure) sceneStructure.add(rule.sceneStructure);
+      if (rule.animationStructure) animationStructure.add(rule.animationStructure);
+    }
+  }
+
+  if (/<canvas\b/i.test(rawHtml)) {
+    cues.push({ label: 'Canvas element', kind: 'rendering', source: 'canvas', evidence: '<canvas', pageUrl });
+    detectedApis.add('HTMLCanvasElement');
+    sceneStructure.add('Canvas rendering surface');
+  }
+  if (/<svg\b/i.test(rawHtml)) {
+    cues.push({ label: 'Inline SVG', kind: 'rendering', source: 'svg', evidence: '<svg', pageUrl });
+    sceneStructure.add('Inline SVG artwork');
+  }
+
+  const uniqueCues = cues.filter(
+    (cue, index) => cues.findIndex((other) =>
+      other.label === cue.label && other.source === cue.source && other.evidence === cue.evidence
+    ) === index
+  );
+  const has3D = uniqueCues.some((cue) => cue.kind === '3d');
+  const hasAnimations = uniqueCues.some((cue) => cue.kind === 'animation');
+  const inferredSceneType: MotionSceneType = uniqueCues.some((cue) => cue.label === 'Spline 3D')
+    ? 'spline-embed'
+    : uniqueCues.some((cue) => ['Three.js', 'React Three Fiber', 'Babylon.js', 'WebGL API', 'WebGPU API', '3D model asset'].includes(cue.label))
+    ? 'webgl-mesh'
+    : uniqueCues.some((cue) => cue.label === 'CSS 3D transforms')
+    ? 'css-3d-cards'
+    : hasAnimations
+    ? 'ambient-motion'
+    : 'none';
+
+  return {
+    has3D,
+    hasAnimations,
+    foundOnTarget: has3D || hasAnimations,
+    foundOnCrawledPages: false,
+    signals: Array.from(new Set(uniqueCues.map((cue) => cue.label))),
+    detectedCues: uniqueCues,
+    detectedLibraries: Array.from(detectedLibraries),
+    detectedApis: Array.from(detectedApis),
+    inferredSceneType,
+    inferredSceneStructure: Array.from(sceneStructure),
+    inferredAnimationStructure: Array.from(animationStructure),
+    pagesScanned: [pageUrl],
+  };
+}
+
+export function aggregateMotionProfiles(
+  primaryProfile: MotionProfile,
+  subpageProfiles: MotionProfile[]
+): MotionProfile {
+  const profiles = [primaryProfile, ...subpageProfiles];
+  const detectedCues = profiles.flatMap((profile) => profile.detectedCues).filter(
+    (cue, index, allCues) => allCues.findIndex((other) =>
+      other.label === cue.label && other.source === cue.source && other.evidence === cue.evidence && other.pageUrl === cue.pageUrl
+    ) === index
+  );
+  const has3D = profiles.some((profile) => profile.has3D);
+  const hasAnimations = profiles.some((profile) => profile.hasAnimations);
+  const sceneType: MotionSceneType = profiles.some((profile) => profile.inferredSceneType === 'spline-embed')
+    ? 'spline-embed'
+    : profiles.some((profile) => profile.inferredSceneType === 'webgl-mesh')
+    ? 'webgl-mesh'
+    : profiles.some((profile) => profile.inferredSceneType === 'css-3d-cards')
+    ? 'css-3d-cards'
+    : hasAnimations
+    ? 'ambient-motion'
+    : 'none';
+
+  return {
+    has3D,
+    hasAnimations,
+    foundOnTarget: primaryProfile.has3D || primaryProfile.hasAnimations,
+    foundOnCrawledPages: subpageProfiles.some((profile) => profile.has3D || profile.hasAnimations),
+    signals: Array.from(new Set(detectedCues.map((cue) => cue.label))),
+    detectedCues,
+    detectedLibraries: Array.from(new Set(profiles.flatMap((profile) => profile.detectedLibraries))),
+    detectedApis: Array.from(new Set(profiles.flatMap((profile) => profile.detectedApis))),
+    inferredSceneType: sceneType,
+    inferredSceneStructure: Array.from(new Set(profiles.flatMap((profile) => profile.inferredSceneStructure))),
+    inferredAnimationStructure: Array.from(new Set(profiles.flatMap((profile) => profile.inferredAnimationStructure))),
+    pagesScanned: Array.from(new Set(profiles.flatMap((profile) => profile.pagesScanned))),
+  };
+}
+
 export function extractRichPageContent(rawHtml: string, normalizedTarget: string): PageContent {
   const visualTheme = extractVisualTheme(rawHtml);
 
@@ -605,66 +895,8 @@ export function extractRichPageContent(rawHtml: string, normalizedTarget: string
   if (rawHtml.includes('wp-content') || rawHtml.includes('wordpress')) detectedFrameworks.push('WordPress');
   if (rawHtml.includes('vue') || rawHtml.includes('data-v-')) detectedFrameworks.push('Vue');
 
-  // 8. Detect 3D / Canvas / Motion cues across HTML, scripts, stylesheets, and inline styles
-  const motionCues: string[] = [];
-  const detectedLibraries: string[] = [];
-  const lowerRaw = rawHtml.toLowerCase();
-
-  if (lowerRaw.includes('<canvas') || lowerRaw.includes('webgl') || lowerRaw.includes('getcontext("webgl') || lowerRaw.includes("getcontext('webgl")) {
-    motionCues.push('WebGL/Canvas');
-  }
-  if (lowerRaw.includes('three') || lowerRaw.includes('@react-three') || lowerRaw.includes('three.min.js')) {
-    motionCues.push('Three.js');
-    detectedLibraries.push('three');
-  }
-  if (lowerRaw.includes('spline') || lowerRaw.includes('@splinetool')) {
-    motionCues.push('Spline 3D');
-    detectedLibraries.push('@splinetool/react-spline');
-  }
-  if (lowerRaw.includes('babylon')) {
-    motionCues.push('Babylon.js');
-    detectedLibraries.push('@babylonjs/core');
-  }
-  if (lowerRaw.includes('framer-motion') || lowerRaw.includes('data-framer')) {
-    motionCues.push('Framer Motion');
-    detectedLibraries.push('framer-motion');
-  }
-  if (lowerRaw.includes('gsap') || lowerRaw.includes('scrolltrigger')) {
-    motionCues.push('GSAP');
-    detectedLibraries.push('gsap');
-  }
-  if (lowerRaw.includes('lottie')) {
-    motionCues.push('Lottie');
-    detectedLibraries.push('lottie-web');
-  }
-  if (lowerRaw.includes('lenis') || lowerRaw.includes('data-aos')) {
-    motionCues.push('Scroll Motion');
-  }
-  if (/@keyframes\s+/i.test(rawHtml) || /preserve-3d|perspective\(/i.test(rawHtml)) {
-    motionCues.push('CSS 3D / Keyframes');
-  }
-  if (/<animate(?:Transform|Motion)?\b/i.test(rawHtml)) {
-    motionCues.push('SVG Motion');
-  }
-
-  const has3D = motionCues.some((c) => ['WebGL/Canvas', 'Three.js', 'Spline 3D', 'Babylon.js', 'CSS 3D / Keyframes'].includes(c));
-  const hasAnimations = motionCues.length > 0 || /transition-|animate-/i.test(rawHtml);
-  const inferredSceneType: MotionProfile['inferredSceneType'] = motionCues.includes('Spline 3D')
-    ? 'spline-embed'
-    : motionCues.includes('Three.js') || motionCues.includes('WebGL/Canvas')
-    ? 'webgl-mesh'
-    : motionCues.includes('CSS 3D / Keyframes')
-    ? 'css-3d-cards'
-    : 'ambient-motion';
-
-  const motionProfile: MotionProfile = {
-    has3D,
-    hasAnimations,
-    signals: motionCues.length > 0 ? motionCues : ['CSS Transitions'],
-    inferredSceneType,
-    detectedLibraries,
-  };
-  const hasInteractive3D = has3D;
+  const motionProfile = extractMotionProfile(rawHtml, normalizedTarget);
+  const hasInteractive3D = motionProfile.has3D;
 
   return {
     title,
@@ -703,5 +935,6 @@ export function extractSubPageFromHtml(rawHtml: string, routePath: string, baseU
     description: parsed.hero.subheading || parsed.description,
     sections: parsed.sections,
     ctaText: parsed.ctaText || 'Get Started',
+    motionProfile: parsed.motionProfile || extractMotionProfile(rawHtml, baseUrl),
   };
 }

@@ -109,6 +109,45 @@ export interface APIEndpointBlueprint {
   mockResponse: Record<string, unknown> | Array<unknown>;
 }
 
+export type MotionCueSource =
+  | 'html'
+  | 'script'
+  | 'stylesheet'
+  | 'inline-style'
+  | 'canvas'
+  | 'svg'
+  | 'asset';
+
+export interface MotionDetectionCue {
+  label: string;
+  kind: '3d' | 'animation' | 'rendering';
+  source: MotionCueSource;
+  evidence: string;
+  pageUrl?: string;
+}
+
+export type MotionSceneType =
+  | 'none'
+  | 'webgl-mesh'
+  | 'spline-embed'
+  | 'css-3d-cards'
+  | 'ambient-motion';
+
+export interface MotionProfile {
+  has3D: boolean;
+  hasAnimations: boolean;
+  foundOnTarget: boolean;
+  foundOnCrawledPages: boolean;
+  signals: string[];
+  detectedCues: MotionDetectionCue[];
+  detectedLibraries: string[];
+  detectedApis: string[];
+  inferredSceneType: MotionSceneType;
+  inferredSceneStructure: string[];
+  inferredAnimationStructure: string[];
+  pagesScanned: string[];
+}
+
 export interface VibeBlueprint {
   id: string;
   name: string;
@@ -132,11 +171,5 @@ export interface VibeBlueprint {
     totalEndpoints: number;
     totalTailwindClasses: number;
   };
-  motionProfile?: {
-    has3D: boolean;
-    hasAnimations: boolean;
-    signals: string[];
-    inferredSceneType: string;
-    detectedLibraries: string[];
-  };
+  motionProfile?: MotionProfile;
 }

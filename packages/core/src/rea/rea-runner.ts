@@ -9,7 +9,13 @@ import {
 } from '../types/rea.js';
 import { parseHTMLToSnapshot } from '../utils/dom-scanner.js';
 import { decodeHtmlEntities } from '../utils/html-decoder.js';
-import { extractRichPageContent, extractSubPageFromHtml, type PageContent, type SubPageContent } from '../utils/html-extractor.js';
+import {
+  aggregateMotionProfiles,
+  extractRichPageContent,
+  extractSubPageFromHtml,
+  type PageContent,
+  type SubPageContent,
+} from '../utils/html-extractor.js';
 import { SAMPLE_SAAS_EVIDENCE } from './samples.js';
 import { defaultLogger, Logger } from '../utils/logger.js';
 
@@ -198,6 +204,15 @@ export class REARunner {
           pageContent.subPages = subPages;
         }
 
+        if (pageContent.motionProfile) {
+          pageContent.motionProfile = aggregateMotionProfiles(
+            pageContent.motionProfile,
+            Object.values(pageContent.subPages || {}).map((subPage) => subPage.motionProfile)
+          );
+          pageContent.hasInteractive3D = pageContent.motionProfile.has3D;
+          pageContent.motionCues = pageContent.motionProfile.signals;
+        }
+
         this.logger.info(`REA analysis completed in ${Date.now() - new Date(timestamp).getTime()}ms`);
 
         // Build enriched DOM tree children from sections
@@ -252,10 +267,11 @@ export class REARunner {
             ...assets,
             ...pageContent.images.map(img => ({ url: img.url, type: 'image' as const, alt: img.alt })),
           ],
+          motionProfile: pageContent.motionProfile,
           diagnostics: [
             {
               level: 'info',
-              message: `Native web ingest completed for ${normalizedTarget}. Extracted ${pageContent.sections.length} sections, ${pageContent.headings.length} headings, ${pageContent.navLinks.length} nav links. Motion/3D cues: ${(pageContent.motionProfile?.signals || ['CSS Transitions']).join(', ')}.`,
+              message: `Native web ingest completed for ${normalizedTarget}. Extracted ${pageContent.sections.length} sections, ${pageContent.headings.length} headings, ${pageContent.navLinks.length} nav links. Motion/3D cues: ${pageContent.motionProfile?.signals.length ? pageContent.motionProfile.signals.join(', ') : 'none detected'}.`,
               timestamp,
             },
           ],

@@ -53,6 +53,7 @@ export function Dashboard({ initialData }: DashboardProps) {
 
   // Active view tab
   const [activeTab, setActiveTab] = useState<'preview' | 'blueprint' | 'code' | 'evidence'>('preview');
+  const [selectedCodePath, setSelectedCodePath] = useState<string>();
 
   // Clone result state initialized from server prop
   const [cloneResult, setCloneResult] = useState<FullCloneResult>(initialData);
@@ -652,7 +653,10 @@ export function Dashboard({ initialData }: DashboardProps) {
                 blueprint={cloneResult.blueprint}
                 project={cloneResult.project}
                 brandOverrides={brandParams}
-                onInspectCode={() => setActiveTab('code')}
+                onInspectCode={(path) => {
+                  if (path) setSelectedCodePath(path);
+                  setActiveTab('code');
+                }}
               />
             )}
 
@@ -661,7 +665,7 @@ export function Dashboard({ initialData }: DashboardProps) {
             )}
 
             {activeTab === 'code' && (
-              <CodeViewer project={cloneResult.project} />
+              <CodeViewer project={cloneResult.project} initialFilePath={selectedCodePath} />
             )}
 
             {activeTab === 'evidence' && (

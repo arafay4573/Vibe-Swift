@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { MotionProfile } from './blueprint.js';
 
 export type REAAnalysisMode =
   | 'javascript-app'
@@ -84,6 +85,7 @@ export interface REAEvidence {
   domTree?: REASnapshotNode;
   styles: Array<{ selector: string; rules: Record<string, string> }>;
   assets: REAAsset[];
+  motionProfile?: MotionProfile;
   views?: {
     summary?: Record<string, unknown>;
     components?: Record<string, unknown>;

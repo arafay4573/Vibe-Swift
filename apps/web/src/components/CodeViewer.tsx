@@ -6,20 +6,34 @@ import { Copy, Check, FileCode, Folder, Download, Terminal } from 'lucide-react'
 
 interface CodeViewerProps {
   project: GeneratedProject;
+  initialFilePath?: string;
 }
 
-export function CodeViewer({ project }: CodeViewerProps) {
+const quickAccessFiles = [
+  { label: 'Blueprint', path: 'src/data/site-blueprint.ts' },
+  { label: '3D scene', path: 'src/components/ThreeSceneScaffold.tsx' },
+  { label: 'Motion primitives', path: 'src/components/MotionPrimitives.tsx' },
+  { label: 'Motion CSS', path: 'src/styles/motion.css' },
+];
+
+export function CodeViewer({ project, initialFilePath }: CodeViewerProps) {
   const [selectedFile, setSelectedFile] = useState<GeneratedFile>(
-    project.files.find((f) => f.path === 'src/app/page.tsx' || f.path === 'app/page.tsx') || project.files[0]
+    project.files.find((f) => f.path === initialFilePath) ||
+      project.files.find((f) => f.path === 'src/app/page.tsx' || f.path === 'app/page.tsx') ||
+      project.files[0]
   );
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     setSelectedFile((prev) => {
+      const requestedFile = initialFilePath
+        ? project.files.find((f) => f.path === initialFilePath)
+        : undefined;
+      if (requestedFile) return requestedFile;
       const samePath = prev ? project.files.find((f) => f.path === prev.path) : undefined;
       return samePath || project.files.find((f) => f.path === 'src/app/page.tsx' || f.path === 'app/page.tsx') || project.files[0];
     });
-  }, [project]);
+  }, [initialFilePath, project]);
 
   const handleCopy = () => {
     if (selectedFile) {
@@ -89,6 +103,29 @@ export function CodeViewer({ project }: CodeViewerProps) {
             <span>EXPORT BUNDLE</span>
           </button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5 rounded border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-[11px]">
+        <span className="mr-1 text-[10px] uppercase tracking-wide text-zinc-500">3D &amp; motion files</span>
+        {quickAccessFiles.map(({ label, path }) => {
+          const file = project.files.find((candidate) => candidate.path === path);
+          return (
+            <button
+              key={path}
+              type="button"
+              onClick={() => file && setSelectedFile(file)}
+              disabled={!file}
+              className={`rounded border px-2 py-1 transition-colors ${
+                selectedFile?.path === path
+                  ? 'border-zinc-500 bg-zinc-800 text-white'
+                  : 'border-zinc-800 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-40'
+              }`}
+              title={path}
+            >
+              {label}
+            </button>
+          );
+        })}
       </div>
 
       {/* Code Editor Window */}

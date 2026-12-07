@@ -29,7 +29,7 @@ interface LiveReconstructedPreviewProps {
     ctaText?: string;
     themePreset?: string;
   };
-  onInspectCode?: () => void;
+  onInspectCode?: (filePath?: string) => void;
 }
 
 function parseSnippet(comp?: VibeComponent): Record<string, any> {
@@ -54,120 +54,6 @@ function normalizeRoutePath(href?: string): string {
   }
   const clean = `/${href.replace(/^\//, '').split('?')[0].split('#')[0]}`;
   return clean || '/';
-}
-
-function InteractiveCanvasVisual({
-  primaryColor,
-  borderColor,
-  panelColor,
-  bgColor,
-}: {
-  primaryColor: string;
-  borderColor: string;
-  panelColor: string;
-  bgColor: string;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    let animId = 0;
-    let pointerX = 0;
-    let pointerY = 0;
-    let angle = 0;
-
-    const nodes = Array.from({ length: 34 }, (_, i) => {
-      const phi = Math.acos(1 - (2 * (i + 0.5)) / 34);
-      const theta = Math.PI * (1 + Math.sqrt(5)) * i;
-      return {
-        x: Math.cos(theta) * Math.sin(phi),
-        y: Math.sin(theta) * Math.sin(phi),
-        z: Math.cos(phi),
-      };
-    });
-
-    const onMove = (e: MouseEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      pointerX = ((e.clientX - rect.left) / rect.width - 0.5) * 1.4;
-      pointerY = ((e.clientY - rect.top) / rect.height - 0.5) * 1.4;
-    };
-    canvas.addEventListener('mousemove', onMove);
-
-    const render = () => {
-      const w = (canvas.width = Math.max(240, canvas.offsetWidth) * (window.devicePixelRatio || 1));
-      const h = (canvas.height = Math.max(180, canvas.offsetHeight) * (window.devicePixelRatio || 1));
-      ctx.clearRect(0, 0, w, h);
-
-      angle += 0.006;
-      const rotY = angle + pointerX * 0.85;
-      const rotX = 0.35 + pointerY * 0.6;
-      const radius = Math.min(w, h) * 0.35;
-      const cx = w / 2;
-      const cy = h / 2;
-
-      const projected = nodes.map((n) => {
-        const x1 = n.x * Math.cos(rotY) - n.z * Math.sin(rotY);
-        const z1 = n.x * Math.sin(rotY) + n.z * Math.cos(rotY);
-        const y2 = n.y * Math.cos(rotX) - z1 * Math.sin(rotX);
-        const z2 = n.y * Math.sin(rotX) + z1 * Math.cos(rotX);
-        const scale = 2.2 / (2.8 - z2);
-        return { x: cx + x1 * radius * scale, y: cy + y2 * radius * scale, z: z2, scale };
-      });
-
-      ctx.strokeStyle = primaryColor;
-      for (let i = 0; i < projected.length; i++) {
-        for (let j = i + 1; j < projected.length; j++) {
-          const dx = projected[i].x - projected[j].x;
-          const dy = projected[i].y - projected[j].y;
-          const dist = Math.hypot(dx, dy);
-          if (dist < radius * 0.88) {
-            ctx.globalAlpha = Math.max(0.1, 0.38 * (1 - dist / (radius * 0.88)));
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(projected[i].x, projected[i].y);
-            ctx.lineTo(projected[j].x, projected[j].y);
-            ctx.stroke();
-          }
-        }
-      }
-
-      for (const p of projected) {
-        ctx.globalAlpha = Math.max(0.28, (p.z + 1.2) / 2.2);
-        ctx.fillStyle = primaryColor;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 2.5 * p.scale, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-      animId = requestAnimationFrame(render);
-    };
-
-    render();
-    return () => {
-      cancelAnimationFrame(animId);
-      canvas.removeEventListener('mousemove', onMove);
-    };
-  }, [primaryColor]);
-
-  return (
-    <div
-      className="relative w-full h-56 rounded-lg border overflow-hidden shadow-lg"
-      style={{ backgroundColor: panelColor, borderColor }}
-    >
-      <canvas ref={canvasRef} className="w-full h-full block cursor-grab" />
-      <div
-        className="absolute bottom-2.5 left-2.5 text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded border"
-        style={{ backgroundColor: bgColor, borderColor, color: primaryColor }}
-      >
-        Interactive 3D Mesh
-      </div>
-    </div>
-  );
 }
 
 export function LiveReconstructedPreview({
@@ -265,6 +151,13 @@ export function LiveReconstructedPreview({
   }, [brandOverrides?.themePreset, blueprint.theme?.colors]);
 
   const siteFont = blueprint.theme?.typography?.fontSans || 'Inter, system-ui, sans-serif';
+  const motionProfile = blueprint.motionProfile;
+  const motionSignals = motionProfile?.signals || [];
+  const motionStatus = motionProfile?.has3D
+    ? '3D detected'
+    : motionProfile?.hasAnimations
+    ? 'Animation detected'
+    : 'No 3D or animation cues detected';
 
   const bodySections = useMemo(() => {
     return blueprint.components.filter(
@@ -334,7 +227,7 @@ export function LiveReconstructedPreview({
     }
   };
 
-  // Build standalone sandbox HTML with working multi-page navigation, contact modal, and 3D canvas
+  // Build lightweight sandbox HTML with working multi-page navigation and contact modal.
   const sandboxHtml = useMemo(() => {
     const c = themeStyles;
     const routesHtml = navLinks
@@ -478,14 +371,14 @@ export function LiveReconstructedPreview({
               <img src="${heroImage.url}" alt="${decodeHtmlEntities(heroImage.alt || brandName)}" class="w-full h-56 object-cover" onerror="this.parentElement.style.display='none'; document.getElementById('hero-3d-wrap').classList.remove('hidden');" />
             </div>
             <div id="hero-3d-wrap" class="hidden rounded-lg border p-5 space-y-2.5" style="border-color: ${c.hexBorder}; background-color: ${c.hexPanel};">
-              <div class="text-[10px] font-mono uppercase tracking-wider" style="color: ${c.hexPrimary};">${blueprint.motionProfile?.inferredSceneType || 'webgl-mesh'}</div>
-              <div class="text-xs opacity-80">Signals: ${(blueprint.motionProfile?.signals || ['CSS Transitions']).join(', ')}</div>
+              <div class="text-[10px] font-mono uppercase tracking-wider" style="color: ${c.hexPrimary};">${motionProfile?.inferredSceneType || 'none'}</div>
+              <div class="text-xs opacity-80">Signals: ${motionSignals.length ? motionSignals.join(', ') : 'None detected'}</div>
               <div class="text-[11px] font-mono opacity-65">3D &amp; Motion Scaffolds generated in src/components/</div>
             </div>
           ` : `
             <div id="hero-3d-wrap" class="rounded-lg border p-5 space-y-2.5" style="border-color: ${c.hexBorder}; background-color: ${c.hexPanel};">
-              <div class="text-[10px] font-mono uppercase tracking-wider" style="color: ${c.hexPrimary};">${blueprint.motionProfile?.inferredSceneType || 'webgl-mesh'}</div>
-              <div class="text-xs opacity-80">Signals: ${(blueprint.motionProfile?.signals || ['CSS Transitions']).join(', ')}</div>
+              <div class="text-[10px] font-mono uppercase tracking-wider" style="color: ${c.hexPrimary};">${motionProfile?.inferredSceneType || 'none'}</div>
+              <div class="text-xs opacity-80">Signals: ${motionSignals.length ? motionSignals.join(', ') : 'None detected'}</div>
               <div class="text-[11px] font-mono opacity-65">3D &amp; Motion Scaffolds generated in src/components/</div>
             </div>
           `}
@@ -531,46 +424,6 @@ export function LiveReconstructedPreview({
       if (!matched) { views[0] && views[0].classList.remove('hidden'); }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     };
-    (function() {
-      var canvas = document.getElementById('hero-3d-canvas');
-      if (!canvas) return;
-      var ctx = canvas.getContext('2d');
-      var angle = 0;
-      var nodes = [];
-      for (var i = 0; i < 30; i++) {
-        var phi = Math.acos(1 - (2 * (i + 0.5)) / 30);
-        var theta = Math.PI * (1 + Math.sqrt(5)) * i;
-        nodes.push({ x: Math.cos(theta) * Math.sin(phi), y: Math.sin(theta) * Math.sin(phi), z: Math.cos(phi) });
-      }
-      function draw() {
-        var w = canvas.width = canvas.offsetWidth || 320;
-        var h = canvas.height = canvas.offsetHeight || 224;
-        ctx.clearRect(0, 0, w, h);
-        angle += 0.007;
-        var r = Math.min(w, h) * 0.35;
-        var pts = nodes.map(function(n) {
-          var x1 = n.x * Math.cos(angle) - n.z * Math.sin(angle);
-          var z1 = n.x * Math.sin(angle) + n.z * Math.cos(angle);
-          var s = 2.2 / (2.8 - z1);
-          return { x: w/2 + x1 * r * s, y: h/2 + n.y * r * s };
-        });
-        ctx.strokeStyle = '${c.hexPrimary}';
-        for (var i = 0; i < pts.length; i++) {
-          for (var j = i + 1; j < pts.length; j++) {
-            var d = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y);
-            if (d < r * 0.88) {
-              ctx.globalAlpha = 0.28 * (1 - d / (r * 0.88));
-              ctx.beginPath(); ctx.moveTo(pts[i].x, pts[i].y); ctx.lineTo(pts[j].x, pts[j].y); ctx.stroke();
-            }
-          }
-        }
-        ctx.fillStyle = '${c.hexPrimary}';
-        ctx.globalAlpha = 0.85;
-        pts.forEach(function(p) { ctx.beginPath(); ctx.arc(p.x, p.y, 2.2, 0, Math.PI * 2); ctx.fill(); });
-        requestAnimationFrame(draw);
-      }
-      draw();
-    })();
   </script>
 </body>
 </html>`;
@@ -1003,47 +856,50 @@ export function LiveReconstructedPreview({
                           </div>
                         ) : (
                           <div
-                            className="rounded-lg border p-5 space-y-3 shadow-lg"
+                            className="flex h-56 items-center justify-center rounded-lg border text-xs font-mono text-zinc-500"
                             style={{ backgroundColor: themeStyles.hexPanel, borderColor: themeStyles.hexBorder }}
                           >
-                            <div className="flex items-center justify-between">
-                              <span
-                                className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded border"
-                                style={{ borderColor: themeStyles.hexBorder, color: themeStyles.hexPrimary }}
-                              >
-                                {blueprint.motionProfile?.inferredSceneType || 'webgl-mesh'}
-                              </span>
-                              <span className="text-[10px] font-mono opacity-60">
-                                {blueprint.motionProfile?.has3D ? '3D Detected' : 'Motion Ready'}
-                              </span>
-                            </div>
-                            <p className="text-xs opacity-80 leading-relaxed">
-                              Detected signals:{' '}
-                              <span className="font-semibold">
-                                {(blueprint.motionProfile?.signals || ['CSS Transitions']).join(', ')}
-                              </span>
-                            </p>
-                            <div className="text-[11px] font-mono opacity-70 space-y-1">
-                              <div>• src/data/site-blueprint.ts</div>
-                              <div>• src/components/ThreeSceneScaffold.tsx</div>
-                              <div>• src/components/MotionSections.tsx</div>
-                              <div>• src/styles/motion.css</div>
-                            </div>
-                            {onInspectCode && (
-                              <button
-                                onClick={onInspectCode}
-                                className="w-full py-2 rounded-md text-xs font-mono font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-opacity hover:opacity-90"
-                                style={{
-                                  backgroundColor: themeStyles.hexPrimary,
-                                  color: themeStyles.hexPrimaryForeground,
-                                }}
-                              >
-                                <Code2 className="h-3.5 w-3.5" />
-                                <span>Inspect 3D &amp; Blueprint Code</span>
-                              </button>
-                            )}
+                            Hero media not detected
                           </div>
                         )}
+                        <div
+                          className="mt-3 space-y-2 rounded-lg border p-3"
+                          style={{ backgroundColor: themeStyles.hexPanel, borderColor: themeStyles.hexBorder }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold" style={{ color: themeStyles.hexText }}>
+                              {motionStatus}
+                            </span>
+                            <span className="text-[10px] font-mono text-zinc-500">
+                              {motionProfile?.inferredSceneType || 'no-scene'}
+                            </span>
+                          </div>
+                          <p className="text-[10px] leading-relaxed text-zinc-400">
+                            {motionSignals.length ? motionSignals.slice(0, 4).join(' · ') : 'Generated scaffolds are ready to extend.'}
+                            {motionProfile?.foundOnCrawledPages ? ' · Includes crawled pages' : ''}
+                          </p>
+                          {onInspectCode && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {[
+                                { label: 'Blueprint', path: 'src/data/site-blueprint.ts' },
+                                { label: '3D scene', path: 'src/components/ThreeSceneScaffold.tsx' },
+                                { label: 'Motion', path: 'src/components/MotionPrimitives.tsx' },
+                                { label: 'CSS', path: 'src/styles/motion.css' },
+                              ].map(({ label, path }) => (
+                                <button
+                                  key={path}
+                                  type="button"
+                                  onClick={() => onInspectCode(path)}
+                                  className="rounded border px-2 py-1 text-[10px] font-mono transition-colors hover:bg-zinc-800"
+                                  style={{ borderColor: themeStyles.hexBorder, color: themeStyles.hexText }}
+                                  title={path}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </section>
