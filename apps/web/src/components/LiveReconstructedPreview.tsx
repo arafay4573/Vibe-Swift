@@ -876,7 +876,7 @@ export function LiveReconstructedPreview({
                           </div>
                           <p className="text-[10px] leading-relaxed text-zinc-400">
                             {motionSignals.length ? motionSignals.slice(0, 4).join(' · ') : 'Generated scaffolds are ready to extend.'}
-                            {motionProfile?.foundOnCrawledPages ? ' · Includes crawled pages' : ''}
+                            {(motionProfile as { foundOnCrawledPages?: boolean } | undefined)?.foundOnCrawledPages ? ' · Includes crawled pages' : ''}
                           </p>
                           {onInspectCode && (
                             <div className="flex flex-wrap gap-1.5">
